@@ -214,7 +214,7 @@
 
   /** Resolves to 'saved', 'failed' or 'none' (nothing to save). */
   function saveSession() {
-    if (mode !== 'live' || !sessionKey || !unsaved) return Promise.resolve('none');
+    if (mode !== 'live' || !sessionKey || !unsaved || HR.Api.available === false) return Promise.resolve('none');
     const payload = buildPayload();
     if (!payload) return Promise.resolve('none');
     unsaved = false;                                   // a heartbeat that arrives meanwhile marks it again
@@ -269,7 +269,7 @@
     const key = sessionKey;
     sessionKey = null; unsaved = false;                // nothing is left to save
     await saveChain;                                   // a save already on its way finishes first
-    if (key) {
+    if (key && HR.Api.available !== false) {
       try { await HR.Api.removeSession(key); }
       catch (e) { flash('האימון אופס, אבל העותק שנשמר בשרת לא נמחק', 'error', 10000); }
     }
@@ -321,9 +321,11 @@
     demo.stop();
     session.ended = true;
     ui.showSummary();
-    setSaveNote(mode === 'live' && unsaved ? 'שומר בהיסטוריה…' : '', '');
+    const noServer = HR.Api.available === false;       // a static copy of the site: nothing is saved anywhere
+    setSaveNote(mode === 'live' && unsaved && !noServer ? 'שומר בהיסטוריה…' : '', '');
     saveSession().then(r => {
-      if (r === 'saved') setSaveNote('האימון נשמר בהיסטוריה', 'ok');
+      if (noServer) setSaveNote('');
+      else if (r === 'saved') setSaveNote('האימון נשמר בהיסטוריה', 'ok');
       else if (r === 'failed') setSaveNote('האימון עוד לא נשמר: אין חיבור לשרת. ננסה שוב מעצמנו', 'error');
       else if (mode === 'live' && sessionKey) setSaveNote('האימון נשמר בהיסטוריה', 'ok');
     });

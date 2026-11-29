@@ -15,13 +15,24 @@
     return r.json();
   }
 
+  // Relative URLs, so the board works from a sub-folder (a copy of the site under /fitness/) and never
+  // talks to another application's /api at the root of the domain.
   HR.Api = {
-    saveSession: payload => call('POST', '/api/sessions', payload),
-    removeSession: id => call('DELETE', '/api/sessions/' + encodeURIComponent(id)),
-    athletes: () => call('GET', '/api/athletes'),
-    history: id => call('GET', '/api/athletes/' + encodeURIComponent(id) + '/history'),
-    removeAthlete: id => call('DELETE', '/api/athletes/' + encodeURIComponent(id))
+    available: null,       // null until checked; false on a static copy of the site, which has no server behind it
+    saveSession: payload => call('POST', 'api/sessions', payload),
+    removeSession: id => call('DELETE', 'api/sessions/' + encodeURIComponent(id)),
+    athletes: () => call('GET', 'api/athletes'),
+    history: id => call('GET', 'api/athletes/' + encodeURIComponent(id) + '/history'),
+    removeAthlete: id => call('DELETE', 'api/athletes/' + encodeURIComponent(id))
   };
+
+  /* Is there a studio server behind this page? Without one (a static copy of the site) workouts are not
+     saved and the logbook is hidden, instead of failing every minute. */
+  (async () => {
+    try { const j = await call('GET', 'api/health'); HR.Api.available = !!(j && j.ok === true); }
+    catch (e) { HR.Api.available = e && e.status === 401; }       // 401 = a server that wants a token: it exists
+    document.body.dataset.api = HR.Api.available ? 'on' : 'off';
+  })();
 
   /* ---------- logbook ---------- */
   const fmtTime = s => { s = Math.round(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };

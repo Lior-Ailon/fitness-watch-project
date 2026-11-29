@@ -50,6 +50,8 @@ button { font: inherit; color: inherit; }
 /* Parts that exist only on the real board, or only in the demo. */
 body[data-mode="live"] [data-only="demo"],
 body[data-mode="demo"] [data-only="live"] { display: none !important; }
+/* No studio server behind this page (a static copy): there is no logbook to open. */
+body[data-api="off"] #btnHistory, body[data-api="off"] #dHistory { display: none !important; }
 /* Studio bracelets only exist when the studio owns the bracelets. */
 body:not([data-equip="studio"]) [data-equip-only="studio"] { display: none !important; }
 
