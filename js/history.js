@@ -28,9 +28,13 @@
 
   /* Is there a studio server behind this page? Without one (a static copy of the site) workouts are not
      saved and the logbook is hidden, instead of failing every minute. */
+  // A copy published inside another site sets window.HR_NO_API before this file: nothing to ask there.
   (async () => {
-    try { const j = await call('GET', 'api/health'); HR.Api.available = !!(j && j.ok === true); }
-    catch (e) { HR.Api.available = e && e.status === 401; }       // 401 = a server that wants a token: it exists
+    if (window.HR_NO_API) HR.Api.available = false;
+    else {
+      try { const j = await call('GET', 'api/health'); HR.Api.available = !!(j && j.ok === true); }
+      catch (e) { HR.Api.available = e && e.status === 401; }     // 401 = a server that wants a token: it exists
+    }
     document.body.dataset.api = HR.Api.available ? 'on' : 'off';
   })();
 
