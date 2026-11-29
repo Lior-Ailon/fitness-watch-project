@@ -21,6 +21,16 @@
 
     static get supported() { return !!(navigator.bluetooth && window.isSecureContext); }
 
+    /** Chrome can hand back devices that were chosen from the list before (no list needed). */
+    static get canReconnect() { return !!(navigator.bluetooth && window.isSecureContext && typeof navigator.bluetooth.getDevices === 'function'); }
+
+    /** A device chosen earlier, by its id; null when the browser does not keep it. */
+    static async knownDevice(id) {
+      if (!BleSource.canReconnect) return null;
+      try { return (await navigator.bluetooth.getDevices()).find(d => d.id === id) || null; }
+      catch (e) { return null; }
+    }
+
     get connected() { return !!(this.device && this.device.gatt && this.device.gatt.connected); }
     get id() { return this.device ? this.device.id : null; }
     /** Short tag from the device id, to tell apart devices that have no name or share one (two iPhones). */
@@ -56,6 +66,48 @@
         throw e;
       }
       this.onState('connected', { name: this.name });
+    }
+
+    /** Connect to a device the browser already knows, without the list. It must be switched on and near:
+     *  the connection is tried once the device is heard advertising (or after waitMs, if the browser cannot listen). */
+    async connectTo(device, waitMs = 8000) {
+      if (!BleSource.supported) throw new Error('unsupported');
+      this.onState('connecting', { name: device.name || ('מכשיר ' + BleSource.shortId(device.id)) });
+      await this._heard(device, waitMs);
+      this.device = device;
+      this.manual = false;
+      device.addEventListener('gattserverdisconnected', this._gone);
+      try {
+        await this._open();
+      } catch (e) {
+        this.manual = true;
+        try { device.gatt.disconnect(); } catch (x) { /* never connected */ }
+        const name = device.name;
+        this._cleanup();
+        if (e && e.message === 'no-hr-service') e.deviceName = name;
+        throw e;
+      }
+      this.onState('connected', { name: this.name });
+    }
+
+    /** Resolves once the device is heard advertising; rejects with name "NotInRange" after waitMs. */
+    _heard(device, waitMs) {
+      if (typeof device.watchAdvertisements !== 'function') return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const ac = new AbortController();
+        let over = false;
+        const end = heard => {
+          if (over) return;
+          over = true;
+          clearTimeout(timer); device.removeEventListener('advertisementreceived', onAd); ac.abort();
+          if (heard) resolve(); else reject(Object.assign(new Error('not-in-range'), { name: 'NotInRange' }));
+        };
+        const onAd = () => end(true);
+        const timer = setTimeout(() => end(false), waitMs);
+        device.addEventListener('advertisementreceived', onAd);
+        // A browser that cannot listen to this device is not a reason to give up: just try to connect.
+        device.watchAdvertisements({ signal: ac.signal }).catch(() => end(true));
+      });
     }
 
     async _open() {

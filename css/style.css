@@ -402,6 +402,7 @@ body[data-mode="demo"] .live-dot { background: var(--z4); animation: none; }
   cursor: pointer;
 }
 .pill-btn:hover { background: var(--panel-hi); border-color: var(--line-strong); }
+.pill-btn:disabled { opacity: .5; cursor: default; }
 .pill-btn.solid { color: var(--on-paper); background: var(--paper); border-color: transparent; font-weight: 800; }
 .pill-btn.solid:hover { background: #fff; }
 .watch-chip {

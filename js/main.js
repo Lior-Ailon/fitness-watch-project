@@ -168,6 +168,7 @@
     const unit = studio() ? ['צמיד אחד מחובר', ' צמידים מחוברים'] : ['שעון אחד מחובר', ' שעונים מחוברים'];
     chipText.textContent = n === 1 ? unit[0] : n + unit[1];
     chipAct.hidden = true; chipRun = null;
+    renderReconnect();
   }
   /** A short message next to the buttons. ms = 0 keeps it until the next message. */
   function flash(text, state, ms = 6000, action) {
@@ -375,6 +376,9 @@
 
   const newPerson = (over = {}) => ({ id: 'p' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36), name: 'מתאמן ' + (people.length + 1), age: 30, weight: 70, sex: 'f', ...over });
 
+  /** The browser's id of the watch this trainee used last time, if it came through the browser (not the bridge). */
+  const rememberedId = p => (p && p.deviceId && !String(p.deviceId).startsWith('bridge:') ? p.deviceId : null);
+
   /** Ask who wears the watch that was just connected. Resolves to a person, or null on cancel. */
   function askAssign(deviceName, suggestedId, before) {
     return new Promise(resolve => {
@@ -393,10 +397,17 @@
       $('#asWhoWrap').hidden = free.length === 0;
       $('#asPName').value = '';
       $('#asPName').placeholder = 'מתאמן ' + (people.length + 1);
+      $('#asQuick').hidden = true; $('#asOk').className = 'primary';
+      askAssign.quick = false;
       const showNew = () => {
         $('#asNew').hidden = who.value !== '__new';
         if (!before) return;
         const p = people.find(x => x.id === who.value);
+        // A trainee whose watch was connected before can get it back with one press, without the browser's list.
+        const quick = $('#asQuick');
+        quick.hidden = !(p && rememberedId(p) && HR.BleSource.canReconnect);
+        if (!quick.hidden) quick.textContent = 'חיבור מהיר: ' + (p.deviceName || 'השעון הקודם');
+        $('#asOk').className = quick.hidden ? 'primary' : 'ghost';
         $('#asHint').textContent = (p ? 'מחברים שעון של ' + p.name + '.' : 'מחברים שעון למתאמן חדש.') +
           (p && p.deviceName ? ' בפעם הקודמת הוא היה מחובר לשעון "' + p.deviceName + '".' : '') +
           ' בחלון הבא של הדפדפן בוחרים את השעון שלו מהרשימה. אם יש שם כמה מכשירים, מקרבים את השעון למחשב: ליד המכשיר שלו יופיע סמל עוצמת האות מלא.';
@@ -404,7 +415,8 @@
       who.onchange = showNew; showNew();
       dlg.returnValue = '';
       dlg.addEventListener('close', () => {
-        if (dlg.returnValue !== 'ok') return resolve(null);
+        if (dlg.returnValue !== 'ok' && dlg.returnValue !== 'quick') return resolve(null);
+        askAssign.quick = dlg.returnValue === 'quick';
         if (who.value !== '__new') return resolve(people.find(p => p.id === who.value) || null);
         const num = (el, lo, hi, d) => { const v = parseInt(el.value, 10); return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d; };
         const p = newPerson({
@@ -422,7 +434,7 @@
 
   /** Attach a connected source (Bluetooth watch or the local bridge). Resolves to false when the
       connection was cancelled. A studio bracelet may stay unassigned until "who wears what" is answered. */
-  async function attach(devId, src, name, forId) {
+  async function attach(devId, src, name, forId, quiet) {
     const old = watches.get(devId);
     let person = forId ? people.find(p => p.id === forId) : null;
     // Every time a watch is connected the name is asked again. Only a watch chosen for a named
@@ -445,6 +457,7 @@
     if (person && !session.byId(person.id)) session.addUser(person);
     ui.build(); ui.update();
     refillPeople();
+    if (quiet) return true;                                // several at once: one summary at the end
     if (studio() && !forId) { flash(tag + ' מחובר. בוחרים מי עונד אותו או רושמים שם', '', 8000); openBracelets(); }
     else if (person) flash((tag || name) + ' מחובר, משויך אל ' + person.name);
     return true;
@@ -460,7 +473,14 @@
       const free = people.filter(p => !watchOf(p.id));
       const p = await askAssign('', free[0] && free[0].id, true);
       if (!p) return;
-      opt = { ...opt, forId: p.id };
+      opt = { ...opt, forId: p.id, quick: askAssign.quick };   // quick = false: the trainee chose the browser's list
+    }
+    // A trainee's watch from last time is taken straight from the browser's memory, with no list. opt.quick === false skips it.
+    if (opt.forId && !opt.known && opt.quick !== false && !opt.web && !studio() && HR.BleSource.canReconnect) {
+      const id = rememberedId(people.find(x => x.id === opt.forId));
+      const known = id && await HR.BleSource.knownDevice(id);
+      if (known) opt = { ...opt, known };
+      else if (opt.quick) flash('השעון הקודם לא שמור בדפדפן. בוחרים אותו מהרשימה', 'error', 5000);
     }
     ui.pendingId = opt.forId || null;
     if (opt.forId) {
@@ -512,8 +532,18 @@
       }
     );
     try {
-      await src.connect({ all: !!opt.all });
+      if (opt.known) await src.connectTo(opt.known, opt.waitMs || 8000);
+      else await src.connect({ all: !!opt.all });
     } catch (e) {
+      if (opt.known && !opt.batch) {
+        // The list can only be opened by a click, so it is offered as a button.
+        flash(e && e.name === 'NotInRange'
+          ? (opt.known.name || 'השעון') + ' לא נמצא בטווח. מדליקים אותו ומקרבים, או בוחרים מהרשימה'
+          : 'החיבור המהיר נכשל. בוחרים את השעון מהרשימה', 'error', 15000,
+          { label: 'בחירה מהרשימה', run: () => connectWatch({ ...opt, known: null, quick: false }) });
+        return;
+      }
+      if (opt.known) return;
       if (e && e.name === 'NotFoundError') {
         flash(opt.all ? 'לא נבחר מכשיר' : 'לא נבחר שעון. השעון לא הופיע ברשימה?', 'error', 15000,
           opt.all ? null : { label: 'הצגת כל המכשירים', run: () => connectWatch({ ...opt, all: true }) });
@@ -531,7 +561,7 @@
 
     // The browser's list cannot say whose device is whose (a phone shows up as an address). So, before the
     // device goes onto the trainee's tile, its heart rate is shown: it must match the number on her own watch or phone.
-    if (opt.forId && !studio()) {
+    if (opt.forId && !studio() && !opt.known) {
       const who = people.find(x => x.id === opt.forId);
       const verdict = await confirmWatch(who, name, () => (performance.now() - lastAt < 4000 ? lastBpm : 0));
       if (verdict !== 'ok') {
@@ -545,9 +575,48 @@
     const old = watches.get(id);
     if (old && old.src !== src) { old.src.manual = true; old.src._cleanup(); }   // same watch picked twice
     devId = id;
-    const ok = await attach(id, src, name, opt.forId);
+    const ok = await attach(id, src, name, opt.forId, opt.batch);
     if (!ok) { devId = null; if (!old) src.disconnect(); else watches.delete(id); restChip(); flash('החיבור בוטל', '', 4000); }
   }
+
+  /* ---------- everything that was connected before, in one press ---------- */
+  /** Watches the browser remembers that are not on the board now: a trainee's own (personal) or the numbered bracelets (studio). */
+  function reconnectTargets() {
+    if (mode !== 'live' || !HR.BleSource.canReconnect) return [];
+    if (studio()) return bracelets.filter(b => !String(b.id).startsWith('bridge:') && !watches.has(b.id)).map(b => ({ deviceId: b.id, label: showLabel(b.label), person: null }));
+    return people.filter(p => rememberedId(p) && !watchOf(p.id)).map(p => ({ deviceId: rememberedId(p), label: p.name, person: p }));
+  }
+
+  function renderReconnect() {
+    const n = reconnectTargets().length;
+    for (const b of [$('#btnReconnect'), $('#btnReconnect2')]) {
+      b.hidden = n === 0;
+      b.textContent = n === 1 ? 'חיבור השעון הקודם' : 'חיבור ' + n + ' שעונים קודמים';
+    }
+  }
+
+  async function reconnectAll() {
+    const targets = reconnectTargets();
+    if (!targets.length) return;
+    const btns = [$('#btnReconnect'), $('#btnReconnect2')];
+    btns.forEach(b => { b.disabled = true; });
+    let ok = 0;
+    const missed = [];
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const t = targets[i];
+        flash('מחבר ' + t.label + ' (' + (i + 1) + ' מתוך ' + targets.length + ')', 'wait', 0);
+        const known = await HR.BleSource.knownDevice(t.deviceId);
+        if (known) await connectWatchInner({ known, forId: t.person ? t.person.id : undefined, batch: true, waitMs: 5000 });
+        if (watches.has(t.deviceId)) ok++; else missed.push(t.label);
+      }
+    } finally { btns.forEach(b => { b.disabled = false; }); }
+    syncLive(); refillPeople(); ui.update();
+    flash(ok + ' מתוך ' + targets.length + ' חוברו' + (missed.length ? '. לא נמצאו בטווח: ' + missed.join(', ') : ''), missed.length ? 'error' : '', 12000);
+    if (studio() && ok) openBracelets();
+  }
+  $('#btnReconnect').addEventListener('click', reconnectAll);
+  $('#btnReconnect2').addEventListener('click', reconnectAll);
 
   /* Local bridge (tools/hr_bridge.py): reads every watch through Windows, for watches the browser
      cannot see. Only tried when the board itself runs on this computer. Each watch it finds is a
@@ -820,6 +889,7 @@
 
   /* ---------- settings: people & watches ---------- */
   function refillPeople() {
+    renderReconnect();
     ui.fillPeople(people, id => {
       const w = watchOf(id);
       return w && { name: studio() ? labelOf(w.id) + ' · ' + w.name : w.name, state: w.state };

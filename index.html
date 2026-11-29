@@ -50,6 +50,7 @@
           <h2>מחברים שעון ומתחילים</h2>
           <p>כל שעון או רצועה שמשדרים דופק ב-Bluetooth מקבלים כאן אריח משלהם, עם הדופק, אזור המאמץ והקלוריות.</p>
           <div class="empty-actions">
+            <button type="button" id="btnReconnect2" class="pill-btn solid" hidden title="מחבר בלחיצה אחת את השעונים שהיו מחוברים בפעם הקודמת"></button>
             <button type="button" id="btnWatch2" class="pill-btn solid">חיבור שעון</button>
             <button type="button" id="btnDemo2" class="pill-btn">לראות הדגמה</button>
           </div>
@@ -78,6 +79,7 @@
       <ul class="legend" id="legend" aria-label="אזורי דופק"></ul>
       <div class="tools">
         <span id="watchChip" class="watch-chip" hidden aria-live="polite"><span id="chipText"></span><button type="button" id="chipAct" hidden></button></span>
+        <button type="button" id="btnReconnect" class="pill-btn solid" data-only="live" hidden title="מחבר בלחיצה אחת את השעונים שהיו מחוברים בפעם הקודמת, בלי לבחור מהרשימה"></button>
         <button type="button" id="btnWatch" class="pill-btn solid" data-only="live">חיבור שעון</button>
         <button type="button" id="btnBracelets" class="pill-btn" data-only="live">שיוך שעונים</button>
         <button type="button" id="btnDemo" class="pill-btn">הדגמה</button>
@@ -267,6 +269,7 @@
         <label class="field"><span>מין</span><select id="asSex"><option value="f">נקבה</option><option value="m">זכר</option></select></label>
       </div>
       <div class="s-btns">
+        <button class="primary" value="quick" id="asQuick" hidden></button>
         <button class="primary" value="ok" id="asOk">שמירה</button>
         <button class="ghost" value="cancel">ביטול</button>
       </div>
