@@ -712,6 +712,12 @@ dialog.hist#bracelets { width: min(56rem, 94vw); }
 .tile.pending .badge { background: var(--paper); }
 .w-tag { max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
 
+/* is this the right device? */
+.ch-hr { display: flex; align-items: baseline; justify-content: center; gap: .8rem; padding: .6rem 0 .2rem; }
+.ch-hr b { font-size: 6rem; font-weight: 800; line-height: 1; color: var(--ink-dim); }
+.ch-hr b[data-live="1"] { color: var(--z3); text-shadow: 0 0 1.6rem rgb(39 214 128 / .4); }
+.ch-hr small { font-size: 1.3rem; color: var(--ink-dim); font-weight: 700; }
+
 /* check-in: all the waiting watches, each onto its trainee */
 dialog.checkin { width: min(82rem, 96vw); height: min(52rem, 92vh); display: none; flex-direction: column; gap: .9rem; }
 dialog.checkin[open] { display: flex; }

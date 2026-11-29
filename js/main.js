@@ -399,7 +399,7 @@
         const p = people.find(x => x.id === who.value);
         $('#asHint').textContent = (p ? 'מחברים שעון של ' + p.name + '.' : 'מחברים שעון למתאמן חדש.') +
           (p && p.deviceName ? ' בפעם הקודמת הוא היה מחובר לשעון "' + p.deviceName + '".' : '') +
-          ' בחלון הבא של הדפדפן בוחרים את השעון שלו מהרשימה.';
+          ' בחלון הבא של הדפדפן בוחרים את השעון שלו מהרשימה. אם יש שם כמה מכשירים, מקרבים את השעון למחשב: ליד המכשיר שלו יופיע סמל עוצמת האות מלא.';
       };
       who.onchange = showNew; showNew();
       dlg.returnValue = '';
@@ -472,12 +472,30 @@
     finally { ui.pendingId = null; syncLive(); ui.update(); }
   }
 
+  /** Shows the connected device's live heart rate and asks whether it is the right one. Resolves to 'ok', 'again' or 'cancel'. */
+  function confirmWatch(person, deviceName, getBpm) {
+    return new Promise(resolve => {
+      const dlg = $('#confirmHr');
+      $('#chWho').textContent = person ? person.name : '';
+      $('#chDev').textContent = deviceName;
+      const draw = () => { const b = getBpm(); $('#chBpm').textContent = b || '--'; $('#chBpm').dataset.live = b ? '1' : ''; };
+      draw();
+      const timer = setInterval(draw, 500);
+      dlg.returnValue = '';
+      dlg.addEventListener('close', () => {
+        clearInterval(timer);
+        resolve(dlg.returnValue === 'ok' ? 'ok' : dlg.returnValue === 'again' ? 'again' : 'cancel');
+      }, { once: true });
+      dlg.showModal();
+    });
+  }
+
   async function connectWatchInner(opt) {
     if (!HR.BleSource.supported) { showHelp(); return; }
 
-    let devId = null;
+    let devId = null, lastBpm = 0, lastAt = 0;
     const src = new HR.BleSource(
-      (bpm, dt) => { if (devId) onBpm(devId, bpm, dt); },
+      (bpm, dt) => { lastBpm = bpm; lastAt = performance.now(); if (devId) onBpm(devId, bpm, dt); },
       (state, info) => {
         if (state === 'choosing') {
           const p = people.find(x => x.id === opt.forId);
@@ -510,6 +528,20 @@
     let name = src.name;
     // Two devices with the same name (two iPhones): add the short tag so each can be told apart.
     if ([...watches.values()].some(w => w.id !== id && w.name === name)) name += ' · ' + HR.BleSource.shortId(id);
+
+    // The browser's list cannot say whose device is whose (a phone shows up as an address). So, before the
+    // device goes onto the trainee's tile, its heart rate is shown: it must match the number on her own watch or phone.
+    if (opt.forId && !studio()) {
+      const who = people.find(x => x.id === opt.forId);
+      const verdict = await confirmWatch(who, name, () => (performance.now() - lastAt < 4000 ? lastBpm : 0));
+      if (verdict !== 'ok') {
+        src.disconnect();
+        if (verdict === 'again') return connectWatchInner(opt);   // back to the browser's list, for the same trainee
+        flash('החיבור בוטל', '', 4000);
+        return;
+      }
+    }
+
     const old = watches.get(id);
     if (old && old.src !== src) { old.src.manual = true; old.src._cleanup(); }   // same watch picked twice
     devId = id;
