@@ -125,18 +125,26 @@
   const studio = () => equip === 'studio';
   const braceletOf = id => bracelets.find(b => b.id === id) || null;
   const labelOf = id => (braceletOf(id) || {}).label || '';
+  /** A bare number is written as "שעון 7"; a name the staff typed is shown as it is. */
+  const showLabel = l => (/^\d+$/.test(l) ? 'שעון ' + l : l);
   function ensureBracelet(id, deviceName) {
     let b = braceletOf(id);
     if (!b) {
       const top = bracelets.reduce((m, x) => Math.max(m, parseInt((String(x.label).match(/(\d+)\s*$/) || [])[1], 10) || 0), 0);
-      b = { id, label: 'צמיד ' + (top + 1), deviceName };
+      b = { id, label: String(top + 1), deviceName };
       bracelets.push(b);
-    } else b.deviceName = deviceName;
-    persist();
+      persist();
+    } else if (b.deviceName !== deviceName) { b.deviceName = deviceName; persist(); }
     return b;
   }
   // On a tile: the bracelet number (studio) or the name of the watch (personal), to tell watches apart.
-  ui.tagOf = userId => { const w = mode === 'live' ? watchOf(userId) : null; return w ? (studio() ? labelOf(w.id) : w.name) : ''; };
+  // Watches that came through the bridge always carry their number; others carry their own name in personal mode.
+  ui.tagOf = userId => {
+    const w = mode === 'live' ? watchOf(userId) : null;
+    if (!w) return '';
+    const number = studio() || w.id.startsWith('bridge:') ? labelOf(w.id) : '';
+    return number ? showLabel(number) : w.name;
+  };
 
   function applyEquip() {
     document.body.dataset.equip = equip;
@@ -145,6 +153,7 @@
       ? 'הצמידים שייכים לסטודיו ומקבלים מספר קבוע. בתחילת כל אימון בוחרים מי עונד איזה צמיד, וההיסטוריה נשמרת למתאמן ולא לצמיד.'
       : 'כל מתאמן מחובר לשעון שלו. שעון שחובר פעם אחת משויך שוב לאותו מתאמן בחיבור הבא.';
     $('#thWatch').textContent = studio() ? 'צמיד' : 'שעון';
+    $('#btnBracelets').hidden = !(studio() || isLocal);   // assigning watches needs the bridge (this computer) or studio bracelets
     $('#emptyStep3').textContent = studio() ? 'בוחרים מי עונד את הצמיד' : 'משייכים את השעון למתאמן';
     restChip();
   }
@@ -282,7 +291,13 @@
     refillPeople(); restChip();
     flash('אימון חדש. מחברים שעונים כדי להתחיל', '', 5000);
     openRooms();                                       // the room is chosen before every workout
+    pendingCheckin = true;                             // and then the waiting watches are put on their trainees
   }
+  let pendingCheckin = false;
+  $('#rooms').addEventListener('close', () => {
+    const go = pendingCheckin; pendingCheckin = false;
+    if (go) openCheckin(null, true);                   // only when the bridge is running
+  });
   $('#btnNewLive').addEventListener('click', () => newWorkout(true));
 
   /** Demo: ages are read now, and max HR / zones are fixed from them. */
@@ -419,7 +434,7 @@
     }
     if (!person && studio() && old) person = people.find(p => p.id === old.userId) || null;
 
-    const tag = studio() ? ensureBracelet(devId, name).label : '';
+    const tag = studio() || devId.startsWith('bridge:') ? showLabel(ensureBracelet(devId, name).label) : '';
     if (person) {
       const prev = watchOf(person.id);
       if (prev && prev.id !== devId) dropWatch(prev.id);    // one watch per person
@@ -439,6 +454,8 @@
       "choosing a watch" mark, so it is clear whose watch is being picked from the browser's list. */
   async function connectWatch(opt = {}) {
     if (mode !== 'live') return;
+    // With the local bridge running, all the waiting watches are on one screen. opt.web = the browser's own list.
+    if (isLocal && !opt.web && await bridgeList()) { openCheckin(opt.forId); return; }
     if (!opt.forId && !studio()) {
       const free = people.filter(p => !watchOf(p.id));
       const p = await askAssign('', free[0] && free[0].id, true);
@@ -456,17 +473,6 @@
   }
 
   async function connectWatchInner(opt) {
-    if (isLocal) {
-      // The bridge reads every watch Windows can see, so several can be on the board at once.
-      const fresh = await bridgeFresh();
-      if (fresh && fresh.length) {
-        const done = await connectBridge(fresh, opt.forId);
-        if (done !== 'web') return;                       // 'web' = the watch is not in the bridge's list: use the browser's
-      } else if (fresh && !HR.BleSource.supported) {
-        flash('הגשר פועל אבל עוד לא מצא שעון חדש. מוודאים שהשעון דולק ומשדר דופק', 'error', 12000);
-        return;
-      }
-    }
     if (!HR.BleSource.supported) { showHelp(); return; }
 
     let devId = null;
@@ -522,68 +528,234 @@
     catch (e) { return null; }
     finally { clearTimeout(t); }
   }
-  /** The bridge's devices, or null when it is not running. An old single-watch bridge answers with one device. */
+  /** The bridge's watches, or null when it is not running. An old single-watch bridge answers with one watch. */
   async function bridgeList() {
     const j = await bridgeGet('/devices');
     if (!j) return null;
     if (Array.isArray(j.devices)) return j.devices;
-    return [{ id: 'main', name: j.name || 'שעון דרך הגשר', connected: !!j.connected, bpm: j.bpm, age: j.age }];
+    return [{ id: 'main', name: j.name || 'שעון דרך הגשר', connected: !!j.connected, state: j.connected ? 'connected' : 'idle', bpm: j.bpm, age: j.age, rssi: null, legacy: true }];
   }
-  /** Devices the bridge is connected to that are not on the board yet; null when the bridge is not running. */
-  async function bridgeFresh() {
-    const list = await bridgeList();
-    return list && list.filter(d => d.connected && !watches.has(bridgeId(d)));
+  /** Commands to the bridge: connect to a waiting watch, or let go of one. */
+  async function bridgeCommand(cmd, id) {
+    const c = new AbortController(); const t = setTimeout(() => c.abort(), 4000);
+    try { const r = await fetch(BRIDGE + '/' + cmd + '?id=' + encodeURIComponent(id), { method: 'POST', signal: c.signal }); return r.ok; }
+    catch (e) { return false; }
+    finally { clearTimeout(t); }
   }
+  const wait = ms => new Promise(r => setTimeout(r, ms));
 
-  /** A live list of the watches the bridge holds: the heart rate moves on the one on your wrist. */
-  function pickBridgeDevice(forId) {
-    return new Promise(resolve => {
-      const dlg = $('#pickDev'), box = $('#pdList');
-      const person = people.find(p => p.id === forId);
-      $('#pdTitle').textContent = person ? 'איזה שעון של ' + person.name + '?' : 'איזה שעון לחבר?';
-      let alive = true, chosen = null;
-      const draw = async () => {
-        const fresh = await bridgeFresh();
-        if (!alive) return;
-        box.innerHTML = '';
-        if (!fresh || !fresh.length) { const p = document.createElement('p'); p.className = 'roster-empty'; p.textContent = 'אין שעונים חדשים. מדליקים את השעון וממתינים כמה שניות.'; box.appendChild(p); return; }
-        for (const d of fresh) {
-          const b = document.createElement('button');
-          b.type = 'button'; b.className = 'pd-btn';
-          const nm = document.createElement('span'); nm.className = 'pd-name'; nm.textContent = (d.name || 'שעון') + ' · ' + HR.BleSource.shortId(d.id);
-          const hr = document.createElement('span'); hr.className = 'pd-bpm num';
-          const live = d.bpm > 0 && d.age != null && d.age < 5;
-          hr.textContent = live ? d.bpm : '--'; hr.dataset.live = live ? '1' : '';
-          b.append(nm, hr);
-          b.addEventListener('click', () => { chosen = d; dlg.close('ok'); });
-          box.appendChild(b);
-        }
-      };
-      draw();
-      const timer = setInterval(draw, 1000);
-      $('#pdWeb').onclick = () => { chosen = 'web'; dlg.close('ok'); };
-      dlg.returnValue = '';
-      dlg.addEventListener('close', () => { alive = false; clearInterval(timer); resolve(dlg.returnValue === 'ok' ? chosen : null); }, { once: true });
-      dlg.showModal();
-    });
-  }
-
-  /** Put one of the bridge's watches on the board. Resolves to 'web' when the watch is not in the list. */
-  async function connectBridge(fresh, forId) {
-    let dev = fresh[0];
-    if (fresh.length > 1) {
-      dev = await pickBridgeDevice(forId);
-      if (!dev) { flash('החיבור בוטל', '', 4000); return; }
-      if (dev === 'web') return 'web';
-    }
+  /** Connect one waiting watch and put it on a trainee. Resolves to true once it is on the board. */
+  async function assignDevice(dev, person) {
     const id = bridgeId(dev);
-    let name = dev.name || 'שעון דרך הגשר';
-    if ([...watches.values()].some(w => w.id !== id && w.name === name)) name += ' · ' + HR.BleSource.shortId(dev.id);
-    const src = { disconnect() { /* the bridge keeps the link: the board just stops listening */ } };
-    const ok = await attach(id, src, name, forId);
-    if (!ok) { flash('החיבור בוטל', '', 4000); return; }
-    startBridgePolling();
+    if (ci.busy.has(id)) return false;
+    ci.busy.add(id); ciRender();
+    try {
+      if (!dev.legacy) {
+        if (!(await bridgeCommand('connect', dev.id))) { flash('הגשר לא ענה. בודקים שהוא פועל', 'error', 8000); return false; }
+        let on = false;
+        for (let i = 0; i < 30 && !on; i++) {
+          await wait(500);
+          const l = await bridgeList();
+          const d = l && l.find(x => x.id === dev.id);
+          on = !!(d && d.connected);
+        }
+        if (!on) {
+          bridgeCommand('disconnect', dev.id);
+          flash('לא הצלחתי להתחבר אל ' + (dev.name || 'השעון') + '. מקרבים אותו ומנסים שוב', 'error', 10000);
+          return false;
+        }
+      }
+      let name = dev.name || 'שעון דרך הגשר';
+      if ([...watches.values()].some(w => w.id !== id && w.name === name)) name += ' · ' + HR.BleSource.shortId(dev.id);
+      const src = { disconnect() { if (!dev.legacy) bridgeCommand('disconnect', dev.id); } };   // frees the watch: it waits and advertises again
+      const ok = await attach(id, src, name, person.id);
+      if (!ok) return false;
+      startBridgePolling();
+      return true;
+    } finally { ci.busy.delete(id); ciRender(); }
   }
+
+  /* ---------- check-in: every waiting watch on one screen, each one onto its trainee ----------
+     The bridge lists all the watches that are broadcasting, with their signal strength. A watch
+     held next to the computer has a much stronger signal than the rest, so it is recognised and put
+     on the trainee that is selected. The same list works by hand: select a trainee, press "assign". */
+  const ci = { active: null, list: null, timer: null, near: null, nearSince: 0, busy: new Set(), rows: new Map(), msg: '', polling: false, pSig: '' };
+  const NEAR_DBM = -58, NEAR_GAP = 10, NEAR_MS = 1200;
+  const sigLevel = r => (r == null ? -1 : r >= -50 ? 4 : r >= -60 ? 3 : r >= -70 ? 2 : r >= -80 ? 1 : 0);
+  const devNum = d => brNum(braceletOf(bridgeId(d)) || { label: '' });
+  const activePerson = () => people.find(p => p.id === ci.active) || null;
+
+  /** The next trainee after this one who has no watch yet. */
+  function ciAdvance(fromId) {
+    const n = people.length, start = people.findIndex(p => p.id === fromId);
+    for (let k = 1; k <= n; k++) { const p = people[(start + k) % n]; if (!watchOf(p.id)) return p.id; }
+    return null;
+  }
+
+  function beep() {
+    try {
+      const a = new (window.AudioContext || window.webkitAudioContext)();
+      const o = a.createOscillator(), g = a.createGain();
+      o.frequency.value = 880; g.gain.value = 0.08; o.connect(g); g.connect(a.destination); o.start();
+      setTimeout(() => { o.stop(); a.close(); }, 130);
+    } catch (e) { /* no sound: the screen shows it */ }
+  }
+
+  async function assignActive(dev) {
+    const p = activePerson();
+    if (!p) return;
+    const ok = await assignDevice(dev, p);
+    if (!ok) return;
+    ci.msg = p.name + ' ← ' + (labelOf(bridgeId(dev)) || dev.name);
+    ci.active = ciAdvance(p.id);
+    beep(); ciRender();
+  }
+
+  function ciRender() {
+    const dlg = $('#checkin');
+    if (!dlg.open) return;
+    // trainees: rebuilt only when something changed, so a click is never lost to a redraw
+    const sig = ci.active + '#' + people.map(p => p.id + ':' + p.name + ':' + (watchOf(p.id) ? (labelOf(watchOf(p.id).id) || watchOf(p.id).name) : '')).join('|');
+    if (sig !== ci.pSig) {
+      ci.pSig = sig;
+      const ul = $('#ciPeople'); ul.innerHTML = '';
+      $('#ciPeopleEmpty').hidden = people.length > 0;
+      for (const p of people) {
+        const w = watchOf(p.id);
+        const li = document.createElement('li');
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'ci-person'; b.setAttribute('aria-pressed', String(p.id === ci.active));
+        const nm = document.createElement('span'); nm.textContent = p.name;
+        const st = document.createElement('small'); st.textContent = w ? '✓ ' + (labelOf(w.id) || w.name) : 'ממתין לשעון'; st.dataset.on = w ? '1' : '';
+        b.append(nm, st);
+        b.addEventListener('click', () => { ci.active = p.id; ciRender(); });
+        li.appendChild(b); ul.appendChild(li);
+      }
+    }
+    $('#ciCount').textContent = people.filter(p => watchOf(p.id)).length + ' מתוך ' + people.length;
+    $('#ciMsg').textContent = ci.msg;
+    $('#ciOffline').hidden = !!ci.list;
+
+    const box = $('#ciDevs');
+    const list = (ci.list || []).slice().sort((a, b) => devNum(a) - devNum(b) || String(a.name).localeCompare(String(b.name)) || a.id.localeCompare(b.id));
+    $('#ciDevsEmpty').hidden = !ci.list || list.length > 0;
+    const keep = new Set();
+    list.forEach((d, i) => {
+      keep.add(d.id);
+      let r = ci.rows.get(d.id);
+      if (!r) { r = makeCiRow(d.id); ci.rows.set(d.id, r); }
+      if (box.children[i] !== r.el) box.insertBefore(r.el, box.children[i] || null);
+      updateCiRow(r, d);
+    });
+    for (const [id, r] of ci.rows) if (!keep.has(id)) { r.el.remove(); ci.rows.delete(id); }
+  }
+
+  function makeCiRow(id) {
+    const el = document.createElement('div');
+    el.className = 'ci-dev';
+    el.innerHTML = `
+      <input class="ci-label" type="text" maxlength="8" inputmode="numeric" aria-label="מספר השעון" autocomplete="off">
+      <div class="ci-dinfo"><b class="ci-dname"></b><small class="ci-dsub"></small></div>
+      <span class="ci-sig" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span class="ci-bpm num">--</span>
+      <div class="ci-act"></div>`;
+    const r = { el, id, dev: null, actSig: null, label: el.querySelector('.ci-label'), dname: el.querySelector('.ci-dname'), dsub: el.querySelector('.ci-dsub'), sig: el.querySelector('.ci-sig'), bpm: el.querySelector('.ci-bpm'), act: el.querySelector('.ci-act') };
+    // The number stays with this watch from now on: match it to the sticker on the watch.
+    r.label.addEventListener('change', () => {
+      const b = braceletOf(bridgeId({ id })) || ensureBracelet(bridgeId({ id }), r.dev ? r.dev.name : '');
+      b.label = r.label.value.trim() || b.label;
+      persist(); ci.pSig = ''; ciRender(); ui.update();
+    });
+    return r;
+  }
+
+  function updateCiRow(r, d) {
+    r.dev = d;
+    const id = bridgeId(d), w = watches.get(id), owner = w && people.find(p => p.id === w.userId);
+    const busy = ci.busy.has(id);
+    if (document.activeElement !== r.label) r.label.value = labelOf(id) || '';
+    r.dname.textContent = d.name || 'שעון';
+    r.dsub.textContent = 'מזהה ' + HR.BleSource.shortId(d.id) + (d.rssi != null ? ' · ' + d.rssi + ' dBm' : '');
+    r.sig.dataset.lvl = String(sigLevel(d.rssi));
+    const live = d.connected && d.bpm > 0 && d.age != null && d.age < 5;
+    r.bpm.textContent = live ? d.bpm : '--'; r.bpm.dataset.live = live ? '1' : '';
+    r.el.dataset.state = w ? 'assigned' : busy ? 'busy' : 'idle';
+    r.el.dataset.near = ci.near === d.id ? '1' : '';
+    const p = activePerson();
+    const sig = [w ? w.userId : '', busy ? 1 : 0, p ? p.id + p.name : '', owner ? owner.name : ''].join('|');
+    if (r.actSig === sig) return;
+    r.actSig = sig;
+    r.act.innerHTML = '';
+    if (owner) {
+      const o = document.createElement('span'); o.className = 'ci-owner'; o.textContent = owner.name;
+      const x = document.createElement('button'); x.type = 'button'; x.className = 'mini-btn'; x.textContent = 'ביטול';
+      x.addEventListener('click', () => { dropWatch(id); syncLive(); refillPeople(); ui.update(); ci.pSig = ''; ciRender(); });
+      r.act.append(o, x);
+    } else if (busy) {
+      const s = document.createElement('span'); s.className = 'ci-busy'; s.textContent = 'מתחבר…'; r.act.appendChild(s);
+    } else {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'ci-assign'; b.disabled = !p;
+      b.textContent = p ? 'שייך ל' + p.name : 'בוחרים מתאמן';
+      b.addEventListener('click', () => assignActive(r.dev));
+      r.act.appendChild(b);
+    }
+  }
+
+  /** The waiting watch that is clearly closest to the computer, if any. */
+  function ciDetectTap() {
+    const cand = ci.list.filter(d => d.state === 'idle' && d.rssi != null && !watches.has(bridgeId(d)) && !ci.busy.has(d.id)).sort((a, b) => b.rssi - a.rssi);
+    const best = cand[0], next = cand[1];
+    const near = best && best.rssi >= NEAR_DBM && (!next || best.rssi - next.rssi >= NEAR_GAP) ? best : null;
+    if (!near) { ci.near = null; return; }
+    if (ci.near !== near.id) {
+      ci.near = near.id; ci.nearSince = Date.now();
+      const r = ci.rows.get(near.id);
+      if (r) r.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      return;
+    }
+    if ($('#ciTap').checked && activePerson() && Date.now() - ci.nearSince >= NEAR_MS) {
+      ci.near = null;
+      assignActive(near);
+    }
+  }
+
+  async function ciTick() {
+    if (ci.polling) return;
+    ci.polling = true;
+    try {
+      ci.list = await bridgeList();
+      if (ci.list) { for (const d of ci.list) ensureBracelet(bridgeId(d), d.name || ''); ciDetectTap(); }
+      ciRender();
+    } finally { ci.polling = false; }
+  }
+
+  /** Open the check-in screen. auto = only when the bridge is running (a new workout starting). */
+  async function openCheckin(forId, auto) {
+    if (mode !== 'live') return;
+    const list = await bridgeList();
+    if (!list && auto) return;
+    const dlg = $('#checkin');
+    ci.list = list; ci.msg = ''; ci.near = null; ci.pSig = ''; ci.rows.clear(); $('#ciDevs').innerHTML = '';
+    ci.active = forId && people.some(p => p.id === forId) ? forId : ciAdvance(null);
+    if (!dlg.open) dlg.showModal();
+    ciRender();
+    clearInterval(ci.timer);
+    ci.timer = setInterval(ciTick, 1000);
+    ciTick();
+  }
+
+  $('#checkin').addEventListener('close', () => { clearInterval(ci.timer); ci.timer = null; syncLive(); ui.update(); });
+  $('#ciDone').addEventListener('click', () => $('#checkin').close());
+  $('#ciWeb').addEventListener('click', () => { const f = ci.active; $('#checkin').close(); connectWatch({ forId: f || undefined, web: true }); });
+  $('#ciAddForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const inp = $('#ciAddName'), name = inp.value.trim();
+    if (!name) return;
+    const p = newPerson({ name });
+    people.push(p); persist(); refillPeople();
+    ci.active = p.id; inp.value = ''; ci.pSig = ''; ciRender();
+  });
 
   let bridgeTimer = null, bridgeMisses = 0;
   function startBridgePolling() {
@@ -741,7 +913,11 @@
     if (!err) { $('#bracelets').close('ok'); flash('השיוך נשמר', '', 4000); }
   });
   $('#brConnect').addEventListener('click', () => { captureBracelets(); connectWatch(); });
-  $('#btnBracelets').addEventListener('click', openBracelets);
+  // "Assign watches": the check-in screen when the bridge is running, otherwise the bracelets list (studio).
+  $('#btnBracelets').addEventListener('click', async () => {
+    const list = isLocal ? await bridgeList() : null;
+    if (list || !studio()) openCheckin(); else openBracelets();
+  });
   $('#bracelets').addEventListener('click', e => { if (e.target === $('#bracelets')) $('#bracelets').close(); });
   $('#equipIn').addEventListener('change', e => {
     if (settings.open) applyPeopleEdits();

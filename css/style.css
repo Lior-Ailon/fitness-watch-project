@@ -712,18 +712,74 @@ dialog.hist#bracelets { width: min(56rem, 94vw); }
 .tile.pending .badge { background: var(--paper); }
 .w-tag { max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
 
-/* watches the bridge holds */
-.pd-list { display: grid; gap: .5rem; max-height: 40vh; overflow: auto; }
-.pd-btn {
-  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-  padding: .8rem 1.1rem; font: inherit; color: var(--ink); cursor: pointer; text-align: start;
-  background: rgb(255 255 255 / .05); border: 1px solid var(--line-strong); border-radius: 1rem;
-  transition: background-color .15s;
+/* check-in: all the waiting watches, each onto its trainee */
+dialog.checkin { width: min(82rem, 96vw); height: min(52rem, 92vh); display: none; flex-direction: column; gap: .9rem; }
+dialog.checkin[open] { display: flex; }
+.ci-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1.2rem; }
+.ci-head h2 { font-size: 2rem; font-weight: 800; }
+.ci-head-actions { display: flex; align-items: center; gap: 1rem; flex: none; }
+.ci-count { display: grid; justify-items: end; line-height: 1.1; }
+.ci-count b { font-size: 2.2rem; font-weight: 800; }
+.ci-count small { color: var(--ink-dim); font-size: .85rem; }
+.ci-msg { min-height: 1.4em; color: var(--z3); font-weight: 700; }
+.ci-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 18rem minmax(0, 1fr); gap: 1.2rem; }
+.ci-people, .ci-devs { min-height: 0; display: flex; flex-direction: column; gap: .6rem; }
+.ci-body h3 { font-size: 1.1rem; font-weight: 800; color: var(--ink-dim); }
+.ci-plist { flex: 1; min-height: 0; margin: 0; padding: 0; list-style: none; display: grid; align-content: start; gap: .4rem; overflow: auto; }
+.ci-person {
+  width: 100%; display: flex; justify-content: space-between; align-items: center; gap: .6rem;
+  padding: .65rem .9rem; font: inherit; font-weight: 700; color: var(--ink); text-align: start; cursor: pointer;
+  background: rgb(255 255 255 / .04); border: 1px solid var(--line); border-radius: .9rem;
+  transition: background-color .15s, border-color .15s;
 }
-.pd-btn:hover { background: rgb(255 255 255 / .12); }
-.pd-name { font-size: 1.15rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pd-bpm { flex: none; min-width: 3ch; font-size: 2rem; font-weight: 800; text-align: end; color: var(--ink-dim); }
-.pd-bpm[data-live="1"] { color: var(--z3); }
+.ci-person:hover { background: rgb(255 255 255 / .1); }
+.ci-person small { font-size: .8rem; font-weight: 600; color: var(--ink-dim); white-space: nowrap; }
+.ci-person small[data-on="1"] { color: var(--z3); }
+.ci-person[aria-pressed="true"] { color: var(--on-paper); background: linear-gradient(180deg, #fff, #dde2ff); border-color: transparent; }
+.ci-person[aria-pressed="true"] small { color: #3a4170; }
+.ci-add { display: flex; gap: .4rem; }
+.ci-add input { flex: 1; min-width: 0; padding: .5rem .7rem; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong); border-radius: .8rem; }
+.ci-add input:focus { outline: none; border-color: var(--accent, #8f9bff); box-shadow: 0 0 0 .2rem rgb(143 155 255 / .25); }
+.ci-devs-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.ci-tap { display: flex; align-items: center; gap: .5rem; font-size: .95rem; color: var(--ink-dim); cursor: pointer; }
+.ci-tap input { width: 1.1rem; height: 1.1rem; accent-color: var(--paper); }
+.ci-devs-list { flex: 1; min-height: 0; display: grid; align-content: start; gap: .45rem; overflow: auto; padding: .15rem; }
+.ci-devs .link-btn { align-self: start; }
+.ci-dev {
+  display: grid; grid-template-columns: 4.2rem minmax(0, 1fr) 2.2rem 4.4rem minmax(11rem, auto); align-items: center; gap: .9rem;
+  padding: .55rem .9rem; background: rgb(5 8 20 / .55);
+  border: 1px solid var(--line); border-inline-start: .3rem solid var(--line-strong); border-radius: 1rem;
+  transition: border-color .2s, background-color .2s, box-shadow .2s;
+}
+.ci-dev[data-state="assigned"] { border-inline-start-color: var(--z3); }
+.ci-dev[data-state="busy"] { border-inline-start-color: var(--z4); }
+/* the watch held next to the computer */
+.ci-dev[data-near="1"] { border-color: var(--z3); background: rgb(39 214 128 / .13); box-shadow: 0 0 1.6rem rgb(39 214 128 / .3); }
+.ci-label {
+  width: 100%; padding: .1rem .2rem; font: inherit; font-family: var(--digits); font-size: 2rem; font-weight: 800; text-align: center; color: var(--ink);
+  background: rgb(255 255 255 / .06); border: 1px solid transparent; border-radius: .7rem;
+}
+.ci-label:hover, .ci-label:focus { outline: none; border-color: var(--line-strong); }
+.ci-dinfo { display: grid; min-width: 0; }
+.ci-dname { font-size: 1.15rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ci-dsub { color: var(--ink-dim); font-size: .85rem; direction: ltr; text-align: start; }
+.ci-sig { display: flex; align-items: flex-end; gap: 2px; height: 1.5rem; }
+.ci-sig i { width: .3rem; background: var(--line-strong); border-radius: 2px; }
+.ci-sig i:nth-child(1) { height: 30%; } .ci-sig i:nth-child(2) { height: 52%; } .ci-sig i:nth-child(3) { height: 76%; } .ci-sig i:nth-child(4) { height: 100%; }
+.ci-sig[data-lvl="0"] i:nth-child(-n+1), .ci-sig[data-lvl="1"] i:nth-child(-n+1), .ci-sig[data-lvl="2"] i:nth-child(-n+2),
+.ci-sig[data-lvl="3"] i:nth-child(-n+3), .ci-sig[data-lvl="4"] i { background: var(--z3); }
+.ci-bpm { font-size: 2rem; font-weight: 800; text-align: end; color: var(--ink-dim); }
+.ci-bpm[data-live="1"] { color: var(--z3); }
+.ci-act { display: flex; align-items: center; justify-content: flex-end; gap: .6rem; }
+.ci-owner { font-weight: 800; }
+.ci-busy { color: var(--z4); font-weight: 700; }
+.ci-assign {
+  padding: .5rem 1.1rem; font: inherit; font-weight: 800; color: var(--on-paper); white-space: nowrap; cursor: pointer;
+  background: linear-gradient(180deg, #fff, #dde2ff); border: 0; border-radius: 99px;
+}
+.ci-assign:disabled { color: var(--ink-dim); background: rgb(255 255 255 / .06); cursor: default; }
+
+
 
 /* rooms */
 .room-chip {
@@ -922,6 +978,10 @@ dialog::backdrop { background: rgb(3 5 14 / .72); backdrop-filter: blur(8px); }
   .d-stats { grid-template-columns: repeat(2, 1fr); }
   .s-row, .as-new { grid-template-columns: 1fr; }
   .br-row { grid-template-columns: 1fr; }
+  .ci-body { grid-template-columns: 1fr; overflow: auto; }
+  .ci-dev { grid-template-columns: 3.4rem minmax(0, 1fr) 2rem 3.6rem; }
+  .ci-act { grid-column: 1 / -1; }
+  dialog.checkin { height: 92vh; }
   .br-new { grid-template-columns: 1fr 1fr; }
   .empty-steps { flex-direction: column; align-items: stretch; }
   .podium { container-type: normal; }

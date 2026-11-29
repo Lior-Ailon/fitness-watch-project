@@ -79,7 +79,7 @@
       <div class="tools">
         <span id="watchChip" class="watch-chip" hidden aria-live="polite"><span id="chipText"></span><button type="button" id="chipAct" hidden></button></span>
         <button type="button" id="btnWatch" class="pill-btn solid" data-only="live">חיבור שעון</button>
-        <button type="button" id="btnBracelets" class="pill-btn" data-only="live" data-equip-only="studio">שיוך צמידים</button>
+        <button type="button" id="btnBracelets" class="pill-btn" data-only="live">שיוך שעונים</button>
         <button type="button" id="btnDemo" class="pill-btn">הדגמה</button>
         <button type="button" id="btnHistory" class="pill-btn" data-only="live">יומן</button>
         <button type="button" id="btnNewLive" class="pill-btn" data-only="live" title="אימון חדש: שומרים את הנוכחי, מנתקים את השעונים ומתחילים מלוח ריק">אימון חדש</button>
@@ -273,16 +273,39 @@
     </form>
   </dialog>
 
-  <dialog id="pickDev" class="narrow" aria-labelledby="pdTitle">
-    <form method="dialog" class="s-form">
-      <h2 id="pdTitle">איזה שעון לחבר?</h2>
-      <p class="hint">אלה השעונים שהגשר מחובר אליהם ועוד לא על הלוח. הדופק מתעדכן בזמן אמת, אז אפשר לזהות את השעון לפי הדופק שמופיע ליד השם.</p>
-      <div id="pdList" class="pd-list"></div>
-      <div class="s-btns">
-        <button type="button" class="ghost" id="pdWeb">השעון לא ברשימה? חיבור דרך הדפדפן</button>
-        <button class="ghost" value="cancel">ביטול</button>
+  <dialog id="checkin" class="checkin" aria-labelledby="ciTitle">
+    <div class="ci-head">
+      <div>
+        <h2 id="ciTitle">שיוך שעונים למתאמנים</h2>
+        <p class="d-sub">בוחרים מתאמן ומקרבים את השעון שלו אל המחשב: השעון הקרוב ביותר מזוהה ומשויך מעצמו. אפשר גם ללחוץ "שייך" ליד שעון, או לראות איזה שעון זה לפי הדופק שלו.</p>
       </div>
-    </form>
+      <div class="ci-head-actions">
+        <span class="ci-count"><b id="ciCount" class="num"></b><small>מתאמנים עם שעון</small></span>
+        <button type="button" class="primary" id="ciDone">סיום</button>
+      </div>
+    </div>
+    <p id="ciOffline" class="help-warn" hidden>הגשר המקומי לא פועל, ולכן אי אפשר לראות את כל השעונים שמשדרים. מפעילים את start_bridge.bat, או מחברים שעון אחד דרך הדפדפן (הקישור למטה).</p>
+    <p id="ciMsg" class="ci-msg" role="status" aria-live="polite"></p>
+    <div class="ci-body">
+      <section class="ci-people" aria-labelledby="ciPeopleH">
+        <h3 id="ciPeopleH">מתאמנים</h3>
+        <p id="ciPeopleEmpty" class="hint" hidden>עדיין אין מתאמנים. מוסיפים שם למטה.</p>
+        <ul id="ciPeople" class="ci-plist"></ul>
+        <form id="ciAddForm" class="ci-add" autocomplete="off">
+          <input id="ciAddName" type="text" maxlength="24" dir="auto" placeholder="הוספת מתאמן" aria-label="שם מתאמן חדש">
+          <button class="mini-btn" type="submit">הוספה</button>
+        </form>
+      </section>
+      <section class="ci-devs" aria-labelledby="ciDevsH">
+        <div class="ci-devs-head">
+          <h3 id="ciDevsH">שעונים בסביבה</h3>
+          <label class="ci-tap"><input type="checkbox" id="ciTap" checked> שיוך אוטומטי כשמקרבים שעון למחשב</label>
+        </div>
+        <p id="ciDevsEmpty" class="roster-empty" hidden>לא נמצאו שעונים. מדליקים את השעונים ומפעילים בהם שידור דופק, ואחרי כמה שניות הם יופיעו כאן.</p>
+        <div id="ciDevs" class="ci-devs-list"></div>
+        <button type="button" class="link-btn" id="ciWeb">השעון לא ברשימה? חיבור דרך הדפדפן (שעון אחד בכל פעם)</button>
+      </section>
+    </div>
   </dialog>
 
   <dialog id="rooms" class="narrow" aria-labelledby="rmTitle">
