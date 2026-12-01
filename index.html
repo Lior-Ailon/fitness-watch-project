@@ -268,6 +268,11 @@
         <span>מתאמן</span>
         <select id="asWho"></select>
       </label>
+      <fieldset class="as-kind" id="asKind" hidden>
+        <legend>סוג המכשיר</legend>
+        <label><input type="radio" name="asKindIn" value="watch" checked><span><b>שעון אישי</b> של המתאמן. מחובר אליה גם באימון הבא, בלי לשאול.</span></label>
+        <label><input type="radio" name="asKindIn" value="bracelet"><span><b>צמיד של הסטודיו</b>. בכל אימון בוחרים מחדש מי עונד אותו.</span></label>
+      </fieldset>
       <div class="as-new" id="asNew">
         <label class="field as-wide"><span>שם</span><input type="text" id="asPName" dir="auto" maxlength="24" autocomplete="off"></label>
         <label class="field"><span>גיל</span><input type="number" id="asAge" min="10" max="95" inputmode="numeric" value="30"></label>

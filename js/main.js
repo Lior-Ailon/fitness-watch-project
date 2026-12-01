@@ -34,6 +34,10 @@
   let roomId = rooms.some(r => r.id === saved.roomId) ? saved.roomId : null;
   const roomName = () => (rooms.find(r => r.id === roomId) || {}).name || '';
   let bracelets = Array.isArray(saved.bracelets) ? saved.bracelets.filter(b => b && b.id).map(b => ({ ...b })) : [];
+  /** What each device is, by its id: 'watch' (a trainee's own, goes back to her by itself) or 'bracelet'
+      (the studio's, the wearer is chosen again each time). A device that was never told defaults to the
+      setting "type of bracelets". */
+  let kinds = saved.kinds && typeof saved.kinds === 'object' ? { ...saved.kinds } : {};
   // 'live' = real watches only. 'demo' = the simulated class, kept as a showcase.
   const devDemo = params.get('n') || params.get('speed') || params.get('summary');
   let mode = params.get('mode') || (devDemo ? 'demo' : saved.mode) || 'live';
@@ -52,7 +56,7 @@
   const watchOf = userId => { for (const w of watches.values()) if (w.userId === userId) return w; return null; };
   ui.watchState = id => (mode === 'demo' ? 'demo' : (watchOf(id) || { state: 'none' }).state);
 
-  function persist() { store.save({ roster, people, speed, layout, mode, equip, bracelets, rooms, roomId }); }
+  function persist() { store.save({ roster, people, speed, layout, mode, equip, bracelets, kinds, rooms, roomId }); }
 
   /* ---------- rooms: which room is this workout in ---------- */
   ui.roomName = () => (mode === 'live' ? roomName() : '');
@@ -137,12 +141,15 @@
     } else if (b.deviceName !== deviceName) { b.deviceName = deviceName; persist(); }
     return b;
   }
-  // On a tile: the bracelet number (studio) or the name of the watch (personal), to tell watches apart.
-  // Watches that came through the bridge always carry their number; others carry their own name in personal mode.
+  const ownerOfDevice = id => people.find(p => p.deviceId === id) || null;
+  /** A watch belongs to a trainee and stays hers; a bracelet belongs to the studio. */
+  const kindOf = id => kinds[id] || (braceletOf(id) ? 'bracelet' : ownerOfDevice(id) ? 'watch' : (studio() ? 'bracelet' : 'watch'));
+  // On a tile: the bracelet number, or the name of the watch, to tell devices apart.
+  // Devices that came through the bridge always carry their number.
   ui.tagOf = userId => {
     const w = mode === 'live' ? watchOf(userId) : null;
     if (!w) return '';
-    const number = studio() || w.id.startsWith('bridge:') ? labelOf(w.id) : '';
+    const number = kindOf(w.id) === 'bracelet' || w.id.startsWith('bridge:') ? labelOf(w.id) : '';
     return number ? showLabel(number) : w.name;
   };
 
@@ -151,9 +158,8 @@
     $('#equipIn').value = equip;
     $('#equipHint').textContent = studio()
       ? 'הצמידים שייכים לסטודיו ומקבלים מספר קבוע. בתחילת כל אימון בוחרים מי עונד איזה צמיד, וההיסטוריה נשמרת למתאמן ולא לצמיד.'
-      : 'כל מתאמן מחובר לשעון שלו. שעון שחובר פעם אחת משויך שוב לאותו מתאמן בחיבור הבא.';
+      : 'כל מתאמן מחובר לשעון שלו. שעון שחובר פעם אחת משויך שוב לאותו מתאמן בחיבור הבא. בחיבור שעון בוחרים אם זה שעון אישי או צמיד של הסטודיו, וההבחנה נשמרת לכל מכשיר.';
     $('#thWatch').textContent = studio() ? 'צמיד' : 'שעון';
-    $('#btnBracelets').hidden = !(studio() || isLocal);   // assigning watches needs the bridge (this computer) or studio bracelets
     $('#emptyStep3').textContent = studio() ? 'בוחרים מי עונד את הצמיד' : 'משייכים את השעון למתאמן';
     restChip();
   }
@@ -265,7 +271,8 @@
     saveSession();                                     // keep the workout that is about to be replaced
     sessionKey = null; unsaved = false;
     // Studio bracelets stay connected but belong to nobody: who wears which one is chosen again.
-    if (studio() && !keepWearers) for (const w of watches.values()) w.userId = null;
+    // A trainee's own watch stays hers.
+    if (!keepWearers) for (const w of watches.values()) if (kindOf(w.id) === 'bracelet') w.userId = null;
     session.setUsers(people.filter(p => watchOf(p.id)));   // the board shows whoever is connected now
     liveRunning = false;
     ui.build();
@@ -278,7 +285,7 @@
       if (liveRunning && !session.ended) session.elapsed += d;
       ui.update();
     }, 1000);
-    if (studio() && !keepWearers && watches.size) openBracelets();
+    if (!keepWearers && [...watches.values()].some(w => kindOf(w.id) === 'bracelet')) openBracelets();
   }
 
   /** Throw the running workout away and start from zero: same trainees, same watches, nothing saved.
@@ -442,24 +449,33 @@
       $('#asPName').value = '';
       $('#asPName').placeholder = 'מתאמן ' + (people.length + 1);
       $('#asQuick').hidden = true; $('#asOk').className = 'primary'; $('#asFlag').hidden = true;
-      askAssign.quick = false;
+      askAssign.quick = false; askAssign.kind = undefined;
+      // Her own watch or a studio bracelet: it decides whether the device is remembered with her. A trainee who has a
+      // watch from before starts on "watch"; otherwise the setting "type of bracelets" decides. Changing it by hand sticks.
+      const kindBox = $('#asKind'), kindIs = () => kindBox.querySelector('input:checked').value;
+      kindBox.hidden = !before;
+      let kindTouched = false;
+      kindBox.onchange = () => { kindTouched = true; showNew(); };
       const showNew = () => {
         $('#asNew').hidden = who.value !== '__new';
         if (!before) return;
         const p = people.find(x => x.id === who.value);
+        if (!kindTouched) kindBox.querySelector('input[value="' + (rememberedId(p) ? 'watch' : (studio() ? 'bracelet' : 'watch')) + '"]').checked = true;
+        const bracelet = kindIs() === 'bracelet';
         // A trainee whose watch was connected before can get it back with one press, without the browser's list.
         const quick = $('#asQuick');
         // Quick = the browser remembers the watch (no list at all), or else the list is filtered to its name (one entry).
-        const direct = !!(p && rememberedId(p) && HR.BleSource.canReconnect);
-        const byName = !direct && !!rememberedName(p);
+        const direct = !bracelet && !!(p && rememberedId(p) && HR.BleSource.canReconnect);
+        const byName = !bracelet && !direct && !!rememberedName(p);
         quick.hidden = !(direct || byName);
         if (!quick.hidden) quick.textContent = (direct ? 'חיבור מהיר: ' : 'חיבור מהיר (בחירה אחת): ') + (p.deviceName || 'השעון הקודם');
         $('#asOk').className = quick.hidden ? 'primary' : 'ghost';
         // Why there is no one-press connection, so it does not look like a bug: Chrome has to be told to keep devices.
-        $('#asFlag').hidden = !(p && rememberedId(p) && !HR.BleSource.canReconnect);
+        $('#asFlag').hidden = !(!bracelet && p && rememberedId(p) && !HR.BleSource.canReconnect);
         const on = connectedList();
-        $('#asHint').textContent = (p ? 'מחברים שעון של ' + p.name + '.' : 'מחברים שעון למתאמן חדש.') +
-          (p && p.deviceName ? ' בפעם הקודמת הוא היה מחובר לשעון "' + p.deviceName + '".' : '') +
+        $('#asHint').textContent = (p ? (bracelet ? 'מחברים צמיד של הסטודיו עבור ' : 'מחברים שעון של ') + p.name + '.' : 'מחברים שעון למתאמן חדש.') +
+          (bracelet ? ' הצמיד לא נשמר למתאמן: באימון הבא בוחרים מחדש מי עונד אותו.' : '') +
+          (!bracelet && p && p.deviceName ? ' בפעם הקודמת הוא היה מחובר לשעון "' + p.deviceName + '".' : '') +
           ' בחלון הבא של הדפדפן בוחרים את השעון שלו מהרשימה. אם יש שם כמה מכשירים, מקרבים את השעון למחשב: ליד המכשיר שלו יופיע סמל עוצמת האות מלא.' +
           (on ? ' כבר מחוברים, לא לבחור: ' + on + '.' : '');
       };
@@ -468,6 +484,7 @@
       dlg.addEventListener('close', () => {
         if (dlg.returnValue !== 'ok' && dlg.returnValue !== 'quick') return resolve(null);
         askAssign.quick = dlg.returnValue === 'quick';
+        askAssign.kind = kindBox.hidden ? undefined : kindIs();
         if (who.value !== '__new') return resolve(people.find(p => p.id === who.value) || null);
         const num = (el, lo, hi, d) => { const v = parseInt(el.value, 10); return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d; };
         const p = newPerson({
@@ -485,25 +502,37 @@
 
   /** Attach a connected source (Bluetooth watch or the local bridge). Resolves to false when the
       connection was cancelled. A studio bracelet may stay unassigned until "who wears what" is answered. */
-  async function attach(devId, src, name, forId, quiet) {
+  async function attach(devId, src, name, forId, quiet, kindOpt) {
     const old = watches.get(devId);
+    const kind = kindOpt || kindOf(devId);
     let person = forId ? people.find(p => p.id === forId) : null;
-    // Every time a watch is connected the name is asked again. Only a watch chosen for a named
-    // trainee from the settings table skips the question.
-    if (!person && !studio()) {
-      const last = old ? people.find(p => p.id === old.userId) : people.find(p => p.deviceId === devId);
+    // A trainee's own watch goes back to her by itself, with no question: it is personal and does not change.
+    if (!person && kind === 'watch') {
+      const owner = ownerOfDevice(devId);
+      if (owner && !watchOf(owner.id)) person = owner;
+      else if (old) person = people.find(p => p.id === old.userId) || null;
+    }
+    // A watch nobody owns yet: ask whose it is. From then on it is hers.
+    if (!person && kind === 'watch') {
+      const last = old ? people.find(p => p.id === old.userId) : null;
       person = await askAssign(name, last && last.id);
       if (!person) return false;
     }
-    if (!person && studio() && old) person = people.find(p => p.id === old.userId) || null;
+    // A bracelet belongs to the studio: the wearer is chosen each time, never taken from the last workout.
+    if (!person && kind === 'bracelet' && old) person = people.find(p => p.id === old.userId) || null;
 
-    const tag = studio() || devId.startsWith('bridge:') ? showLabel(ensureBracelet(devId, name).label) : '';
+    kinds[devId] = kind;
+    const reg = kind === 'bracelet' || devId.startsWith('bridge:') ? ensureBracelet(devId, name) : null;
+    const tag = reg ? showLabel(reg.label) : '';
     if (person) {
       const prev = watchOf(person.id);
       if (prev && prev.id !== devId) dropWatch(prev.id);    // one watch per person
-      if (!studio()) {                                      // personal watches are remembered
+      if (kind === 'watch') {                               // a personal watch is remembered with its trainee
         person.deviceId = devId; person.deviceName = name;
         person.deviceRaw = (src.device && src.device.name) || '';
+      } else {                                              // a bracelet is not: only who wore it last, for the "again" button
+        if (person.deviceId === devId) { delete person.deviceId; delete person.deviceName; delete person.deviceRaw; }
+        if (reg) reg.lastUserId = person.id;
       }
     }
     watches.set(devId, { id: devId, src, userId: person ? person.id : null, name, state: 'on' });
@@ -512,7 +541,7 @@
     ui.build(); ui.update();
     refillPeople();
     if (quiet) return true;                                // several at once: one summary at the end
-    if (studio() && !forId) { flash(tag + ' מחובר. בוחרים מי עונד אותו או רושמים שם', '', 8000); openBracelets(); }
+    if (!person && kind === 'bracelet') { flash(tag + ' מחובר. בוחרים מי עונד אותו או רושמים שם', '', 8000); openBracelets(); }
     else if (person) flash((tag || name) + ' מחובר, משויך אל ' + person.name);
     return true;
   }
@@ -526,11 +555,12 @@
       const free = people.filter(p => !watchOf(p.id));
       const p = await askAssign('', free[0] && free[0].id, true);
       if (!p) return;
-      opt = { ...opt, forId: p.id, quick: askAssign.quick };   // quick = false: the trainee chose the browser's list
+      opt = { ...opt, forId: p.id, quick: askAssign.quick, kind: askAssign.kind };   // quick = false: the trainee chose the browser's list
     }
     // A trainee's watch from last time (opt.quick === false skips this): taken straight from the browser's memory,
     // with no list; or, where Chrome keeps no devices, the list is filtered to that watch's name, so it holds one entry.
-    if (opt.forId && !opt.known && !opt.nameFilter && opt.quick !== false && !opt.web && !studio()) {
+    // Only for her own watch: a studio bracelet is picked again each time.
+    if (opt.forId && !opt.known && !opt.nameFilter && opt.quick !== false && !opt.web && opt.kind !== 'bracelet' && !studio()) {
       const p = people.find(x => x.id === opt.forId);
       const id = rememberedId(p);
       const known = id && HR.BleSource.canReconnect ? await HR.BleSource.knownDevice(id) : null;
@@ -665,23 +695,27 @@
     const old = watches.get(id);
     if (old && old.src !== src) { old.src.manual = true; old.src._cleanup(); }   // same watch picked twice
     devId = id;
-    const ok = await attach(id, src, name, opt.forId, opt.batch);
+    const ok = await attach(id, src, name, opt.forId, opt.batch, opt.kind);
     if (!ok) { devId = null; if (!old) src.disconnect(); else watches.delete(id); restChip(); flash('החיבור בוטל', '', 4000); }
   }
 
   /* ---------- everything that was connected before, in one press ---------- */
-  /** Watches the browser remembers that are not on the board now: a trainee's own (personal) or the numbered bracelets (studio). */
+  /** Devices the browser remembers that are not on the board now: a trainee's own watches (each goes back to her),
+      and the studio's numbered bracelets (these come back unassigned: the wearers are chosen again). */
   function reconnectTargets() {
     if (mode !== 'live' || !HR.BleSource.canReconnect) return [];
-    if (studio()) return bracelets.filter(b => !String(b.id).startsWith('bridge:') && !watches.has(b.id)).map(b => ({ deviceId: b.id, label: showLabel(b.label), person: null }));
-    return people.filter(p => rememberedId(p) && !watchOf(p.id)).map(p => ({ deviceId: rememberedId(p), label: p.name, person: p }));
+    const watchesOf = people.filter(p => rememberedId(p) && kindOf(rememberedId(p)) !== 'bracelet' && !watchOf(p.id) && !watches.has(rememberedId(p)))
+      .map(p => ({ deviceId: rememberedId(p), label: p.name, person: p }));
+    const braceletsOf = bracelets.filter(b => !String(b.id).startsWith('bridge:') && kindOf(b.id) === 'bracelet' && !watches.has(b.id))
+      .map(b => ({ deviceId: b.id, label: showLabel(b.label), person: null }));
+    return [...watchesOf, ...braceletsOf];
   }
 
   function renderReconnect() {
-    const n = reconnectTargets().length;
+    const t = reconnectTargets(), n = t.length, onlyBracelets = t.every(x => !x.person);
     for (const b of [$('#btnReconnect'), $('#btnReconnect2')]) {
       b.hidden = n === 0;
-      b.textContent = n === 1 ? 'חיבור השעון הקודם' : 'חיבור ' + n + ' שעונים קודמים';
+      b.textContent = n === 1 ? (onlyBracelets ? 'חיבור הצמיד הקודם' : 'חיבור השעון הקודם') : 'חיבור ' + n + (onlyBracelets ? ' צמידים' : ' שעונים') + ' קודמים';
     }
   }
 
@@ -699,13 +733,14 @@
         const t = targets[i];
         flash('מחבר ' + t.label + ' (' + (i + 1) + ' מתוך ' + targets.length + ')', 'wait', 0);
         const known = await HR.BleSource.knownDevice(t.deviceId);
-        if (known) await connectWatchInner({ known, forId: t.person ? t.person.id : undefined, batch: true, waitMs: 5000 });
+        if (known) await connectWatchInner({ known, forId: t.person ? t.person.id : undefined, kind: t.person ? 'watch' : 'bracelet', batch: true, waitMs: 5000 });
         if (watches.has(t.deviceId)) ok++; else missed.push(t.label);
       }
     } finally { connecting = false; btns.forEach(b => { b.disabled = false; }); }
     syncLive(); refillPeople(); ui.update();
     flash(ok + ' מתוך ' + targets.length + ' חוברו' + (missed.length ? '. לא נמצאו בטווח: ' + missed.join(', ') : ''), missed.length ? 'error' : '', 12000);
-    if (studio() && ok) openBracelets();
+    // Bracelets come back without a wearer: ask who wears which.
+    if ([...watches.values()].some(w => kindOf(w.id) === 'bracelet' && !w.userId)) openBracelets();
   }
   $('#btnReconnect').addEventListener('click', reconnectAll);
   $('#btnReconnect2').addEventListener('click', reconnectAll);
@@ -985,7 +1020,7 @@
     syncAwake();
     ui.fillPeople(people, id => {
       const w = watchOf(id);
-      return w && { name: studio() ? labelOf(w.id) + ' · ' + w.name : w.name, state: w.state };
+      return w && { name: kindOf(w.id) === 'bracelet' ? labelOf(w.id) + ' · ' + w.name : w.name, state: w.state };
     }, studio());
   }
 
@@ -1006,7 +1041,8 @@
   function renderBracelets() {
     const list = $('#brList');
     list.innerHTML = '';
-    const live = [...watches.values()].sort((a, b) => brNum(braceletOf(a.id) || {}) - brNum(braceletOf(b.id) || {}));
+    // Only the studio's bracelets are listed here: a trainee's own watch is already hers.
+    const live = [...watches.values()].filter(w => kindOf(w.id) === 'bracelet').sort((a, b) => brNum(braceletOf(a.id) || {}) - brNum(braceletOf(b.id) || {}));
     $('#brEmpty').hidden = live.length > 0;
     $('#brOk').hidden = live.length === 0;
     const away = bracelets.filter(b => !watches.has(b.id));
@@ -1025,7 +1061,10 @@
           <input type="text" class="br-label" maxlength="16" aria-label="שם הצמיד" autocomplete="off">
           <small class="br-dev"></small>
         </div>
-        <select class="br-who" aria-label="מי עונד את הצמיד"></select>
+        <div class="br-pick">
+          <select class="br-who" aria-label="מי עונד את הצמיד"></select>
+          <button type="button" class="mini-btn br-prev" hidden></button>
+        </div>
         <div class="br-new" hidden>
           <input type="text" class="br-nname" maxlength="24" dir="auto" autocomplete="off" aria-label="שם המתאמן החדש" placeholder="שם המתאמן">
           <input type="number" class="br-nage" min="10" max="95" inputmode="numeric" aria-label="גיל" value="30">
@@ -1045,7 +1084,15 @@
       who.value = d.who != null ? d.who : (w.userId || '');
       if (who.value !== (d.who != null ? d.who : (w.userId || ''))) who.value = '';
       const nw = row.querySelector('.br-new');
-      const sync = () => { nw.hidden = who.value !== '__new'; row.dataset.set = who.value ? '1' : ''; };
+      // The bracelet is not given to its last wearer by itself. One press puts her back when it is the same person.
+      const prevBtn = row.querySelector('.br-prev');
+      const prevP = b.lastUserId ? people.find(p => p.id === b.lastUserId) : null;
+      if (prevP) prevBtn.textContent = 'שוב: ' + prevP.name;
+      prevBtn.addEventListener('click', () => { who.value = prevP.id; sync(); });
+      const sync = () => {
+        nw.hidden = who.value !== '__new'; row.dataset.set = who.value ? '1' : '';
+        prevBtn.hidden = !prevP || who.value === prevP.id;
+      };
       who.addEventListener('change', () => { sync(); if (!nw.hidden) row.querySelector('.br-nname').focus(); });
       row.querySelector('.br-nname').value = d.nName || '';
       if (d.nAge) row.querySelector('.br-nage').value = d.nAge;
@@ -1093,6 +1140,7 @@
         people.push(person);
       } else if (v) person = people.find(p => p.id === v) || null;
       w.userId = person ? person.id : null;
+      if (b && person) b.lastUserId = person.id;            // for the "again" button next time
     }
     persist();
     syncLive();
@@ -1111,7 +1159,7 @@
   // "Assign watches": the check-in screen when the bridge is running, otherwise the bracelets list (studio).
   $('#btnBracelets').addEventListener('click', async () => {
     const list = isLocal ? await bridgeList() : null;
-    if (list || !studio()) openCheckin(); else openBracelets();
+    if (list) openCheckin(); else openBracelets();
   });
   $('#bracelets').addEventListener('click', e => { if (e.target === $('#bracelets')) $('#bracelets').close(); });
   $('#equipIn').addEventListener('change', e => {
