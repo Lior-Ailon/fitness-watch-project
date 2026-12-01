@@ -169,7 +169,26 @@
     chipText.textContent = n === 1 ? unit[0] : n + unit[1];
     chipAct.hidden = true; chipRun = null;
     renderReconnect();
+    syncAwake();
   }
+
+  /* ---------- keep the screen on while watches are connected ----------
+     When the screen goes dark the computer or phone goes to sleep and the Bluetooth links drop with it.
+     A screen wake lock keeps it awake for as long as there is something on the board. */
+  let wakeLock = null;
+  async function syncAwake() {
+    const want = (mode === 'live' && watches.size > 0) || mode === 'demo';
+    try {
+      if (want && !wakeLock && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+        chip.title = 'המסך נשאר דלוק כל עוד יש שעונים מחוברים';
+      } else if (!want && wakeLock) {
+        const l = wakeLock; wakeLock = null; await l.release(); chip.title = '';
+      }
+    } catch (e) { wakeLock = null; /* the browser may refuse (low battery, hidden page): the board works without it */ }
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncAwake(); });
   /** A short message next to the buttons. ms = 0 keeps it until the next message. */
   function flash(text, state, ms = 6000, action) {
     clearTimeout(chipTimer);
@@ -251,8 +270,12 @@
     liveRunning = false;
     ui.build();
     ui.showLive();
+    // The clock follows the real time between ticks, so it stays right even when the browser slows a background tab down.
+    let lastTick = performance.now();
     liveTimer = setInterval(() => {
-      if (liveRunning && !session.ended) session.elapsed += 1;
+      const now = performance.now(), d = (now - lastTick) / 1000;
+      lastTick = now;
+      if (liveRunning && !session.ended) session.elapsed += d;
       ui.update();
     }, 1000);
     if (studio() && !keepWearers && watches.size) openBracelets();
@@ -378,8 +401,27 @@
 
   const newPerson = (over = {}) => ({ id: 'p' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36), name: 'מתאמן ' + (people.length + 1), age: 30, weight: 70, sex: 'f', ...over });
 
+  $('#asFlagCopy').addEventListener('click', async e => {
+    try { await navigator.clipboard.writeText(FLAG_URL); e.target.textContent = 'הועתק'; }
+    catch (x) { e.target.textContent = 'לא הצלחתי להעתיק'; }
+  });
+
   /** The browser's id of the watch this trainee used last time, if it came through the browser (not the bridge). */
   const rememberedId = p => (p && p.deviceId && !String(p.deviceId).startsWith('bridge:') ? p.deviceId : null);
+  /** The name the watch advertises (e.g. "H1_91333"): even where the browser keeps no devices, a list filtered
+      by this name holds only that watch. Phones that hide their name have none. */
+  const rememberedName = p => {
+    if (!rememberedId(p)) return null;
+    // Older saved trainees have no raw name: take it from the saved label (minus the tag added for two same-named devices).
+    const raw = p.deviceRaw !== undefined ? p.deviceRaw : String(p.deviceName || '').replace(/ · [a-z0-9]{4}$/i, '');
+    return raw && !/^מכשיר [a-z0-9]{4}$/i.test(raw) ? raw : null;
+  };
+  const FLAG_URL = 'chrome://flags/#enable-web-bluetooth-new-permissions-backend';
+  /** "H1_91333 (של נועה), ..." for the watches that are on the board already, to skip them in the browser's list. */
+  const connectedList = () => [...watches.values()].filter(w => w.userId).map(w => {
+    const p = people.find(x => x.id === w.userId);
+    return w.name + (p ? ' (' + p.name + ')' : '');
+  }).join(', ');
 
   /** Ask who wears the watch that was just connected. Resolves to a person, or null on cancel. */
   function askAssign(deviceName, suggestedId, before) {
@@ -399,7 +441,7 @@
       $('#asWhoWrap').hidden = free.length === 0;
       $('#asPName').value = '';
       $('#asPName').placeholder = 'מתאמן ' + (people.length + 1);
-      $('#asQuick').hidden = true; $('#asOk').className = 'primary';
+      $('#asQuick').hidden = true; $('#asOk').className = 'primary'; $('#asFlag').hidden = true;
       askAssign.quick = false;
       const showNew = () => {
         $('#asNew').hidden = who.value !== '__new';
@@ -407,12 +449,19 @@
         const p = people.find(x => x.id === who.value);
         // A trainee whose watch was connected before can get it back with one press, without the browser's list.
         const quick = $('#asQuick');
-        quick.hidden = !(p && rememberedId(p) && HR.BleSource.canReconnect);
-        if (!quick.hidden) quick.textContent = 'חיבור מהיר: ' + (p.deviceName || 'השעון הקודם');
+        // Quick = the browser remembers the watch (no list at all), or else the list is filtered to its name (one entry).
+        const direct = !!(p && rememberedId(p) && HR.BleSource.canReconnect);
+        const byName = !direct && !!rememberedName(p);
+        quick.hidden = !(direct || byName);
+        if (!quick.hidden) quick.textContent = (direct ? 'חיבור מהיר: ' : 'חיבור מהיר (בחירה אחת): ') + (p.deviceName || 'השעון הקודם');
         $('#asOk').className = quick.hidden ? 'primary' : 'ghost';
+        // Why there is no one-press connection, so it does not look like a bug: Chrome has to be told to keep devices.
+        $('#asFlag').hidden = !(p && rememberedId(p) && !HR.BleSource.canReconnect);
+        const on = connectedList();
         $('#asHint').textContent = (p ? 'מחברים שעון של ' + p.name + '.' : 'מחברים שעון למתאמן חדש.') +
           (p && p.deviceName ? ' בפעם הקודמת הוא היה מחובר לשעון "' + p.deviceName + '".' : '') +
-          ' בחלון הבא של הדפדפן בוחרים את השעון שלו מהרשימה. אם יש שם כמה מכשירים, מקרבים את השעון למחשב: ליד המכשיר שלו יופיע סמל עוצמת האות מלא.';
+          ' בחלון הבא של הדפדפן בוחרים את השעון שלו מהרשימה. אם יש שם כמה מכשירים, מקרבים את השעון למחשב: ליד המכשיר שלו יופיע סמל עוצמת האות מלא.' +
+          (on ? ' כבר מחוברים, לא לבחור: ' + on + '.' : '');
       };
       who.onchange = showNew; showNew();
       dlg.returnValue = '';
@@ -452,7 +501,10 @@
     if (person) {
       const prev = watchOf(person.id);
       if (prev && prev.id !== devId) dropWatch(prev.id);    // one watch per person
-      if (!studio()) { person.deviceId = devId; person.deviceName = name; }   // personal watches are remembered
+      if (!studio()) {                                      // personal watches are remembered
+        person.deviceId = devId; person.deviceName = name;
+        person.deviceRaw = (src.device && src.device.name) || '';
+      }
     }
     watches.set(devId, { id: devId, src, userId: person ? person.id : null, name, state: 'on' });
     persist();
@@ -467,8 +519,7 @@
 
   /** Connect a watch. In personal mode the trainee is chosen first and shown on the board with a
       "choosing a watch" mark, so it is clear whose watch is being picked from the browser's list. */
-  async function connectWatch(opt = {}) {
-    if (mode !== 'live') return;
+  async function connectWatchCore(opt) {
     // With the local bridge running, all the waiting watches are on one screen. opt.web = the browser's own list.
     if (isLocal && !opt.web && await bridgeList()) { openCheckin(opt.forId); return; }
     if (!opt.forId && !studio()) {
@@ -477,13 +528,17 @@
       if (!p) return;
       opt = { ...opt, forId: p.id, quick: askAssign.quick };   // quick = false: the trainee chose the browser's list
     }
-    // A trainee's watch from last time is taken straight from the browser's memory, with no list. opt.quick === false skips it.
-    if (opt.forId && !opt.known && opt.quick !== false && !opt.web && !studio() && HR.BleSource.canReconnect) {
-      const id = rememberedId(people.find(x => x.id === opt.forId));
-      const known = id && await HR.BleSource.knownDevice(id);
+    // A trainee's watch from last time (opt.quick === false skips this): taken straight from the browser's memory,
+    // with no list; or, where Chrome keeps no devices, the list is filtered to that watch's name, so it holds one entry.
+    if (opt.forId && !opt.known && !opt.nameFilter && opt.quick !== false && !opt.web && !studio()) {
+      const p = people.find(x => x.id === opt.forId);
+      const id = rememberedId(p);
+      const known = id && HR.BleSource.canReconnect ? await HR.BleSource.knownDevice(id) : null;
       if (known) opt = { ...opt, known };
-      else if (opt.quick) flash('השעון הקודם לא שמור בדפדפן. בוחרים אותו מהרשימה', 'error', 5000);
+      else if (rememberedName(p)) opt = { ...opt, nameFilter: rememberedName(p) };
+      else if (opt.quick) flash('השעון הקודם לא נשמר. בוחרים אותו מהרשימה', 'error', 5000);
     }
+
     ui.pendingId = opt.forId || null;
     if (opt.forId) {
       const p = people.find(x => x.id === opt.forId);
@@ -492,6 +547,17 @@
     }
     try { await connectWatchInner(opt); }
     finally { ui.pendingId = null; syncLive(); ui.update(); }
+  }
+
+  /** One connection attempt at a time. A second click while the browser's own list is still open would not open
+      another list (and used to leave the page needing a restart), so it is answered with a message instead. */
+  let connecting = false;
+  async function connectWatch(opt = {}) {
+    if (mode !== 'live') return;
+    if (connecting) { flash('מתבצע חיבור. מסיימים קודם את הבחירה בחלון של הדפדפן', 'wait', 5000); return; }
+    connecting = true;
+    try { await connectWatchCore(opt); }
+    finally { connecting = false; }
   }
 
   /** Shows the connected device's live heart rate and asks whether it is the right one. Resolves to 'ok', 'again' or 'cancel'. */
@@ -515,13 +581,17 @@
   async function connectWatchInner(opt) {
     if (!HR.BleSource.supported) { showHelp(); return; }
 
-    let devId = null, lastBpm = 0, lastAt = 0;
+    let devId = null, lastBpm = 0, lastAt = 0, stuck = null;
     const src = new HR.BleSource(
       (bpm, dt) => { lastBpm = bpm; lastAt = performance.now(); if (devId) onBpm(devId, bpm, dt); },
       (state, info) => {
         if (state === 'choosing') {
           const p = people.find(x => x.id === opt.forId);
-          flash(p ? 'בוחרים את השעון של ' + p.name + ' מהרשימה של הדפדפן' : 'בוחרים את השעון מהרשימה של הדפדפן', 'wait', 0);
+          const on = connectedList();
+          flash((p ? 'בוחרים את השעון של ' + p.name + ' מהרשימה של הדפדפן' : 'בוחרים את השעון מהרשימה של הדפדפן') + (on ? '. כבר מחוברים: ' + on : ''), 'wait', 0);
+          // If the browser's window never shows (it can hide behind another window), there is a way out after a while.
+          stuck = setTimeout(() => flash('החלון של הדפדפן לא נפתח?', 'wait', 0,
+            { label: 'ניסיון חוזר', run: () => { connecting = false; connectWatch({ ...opt, quick: false, known: null, nameFilter: null }); } }), 45000);
         }
         else if (state === 'connecting') flash('מתחבר אל ' + info.name, 'wait', 0);
         else if (state === 'reconnecting') { const w = watches.get(devId); if (w) w.state = 'lost'; flash(info.name + ' התנתק, מנסה לחבר מחדש', 'wait', 0); ui.update(); }
@@ -533,10 +603,23 @@
         }
       }
     );
+    const isTaken = id => watches.has(id);       // a device that is on the board must not be connected a second time
     try {
-      if (opt.known) await src.connectTo(opt.known, opt.waitMs || 8000);
-      else await src.connect({ all: !!opt.all });
+      if (opt.known) await src.connectTo(opt.known, opt.waitMs || 8000, isTaken);
+      else await src.connect({ all: !!opt.all, nameFilter: opt.nameFilter || null, isTaken });
     } catch (e) {
+      clearTimeout(stuck);
+      if (e && e.message === 'already-connected') {
+        const w = watches.get(e.deviceId), p = w && people.find(x => x.id === w.userId);
+        if (!opt.batch) flash('"' + e.deviceName + '" כבר מחובר' + (p ? ' אל ' + p.name : '') + '. בוחרים מכשיר אחר', 'error', 15000,
+          { label: 'בחירה מהרשימה', run: () => connectWatch({ ...opt, known: null, nameFilter: null, quick: false }) });
+        return;
+      }
+      if (opt.nameFilter && e && e.name === 'NotFoundError') {
+        flash('"' + opt.nameFilter + '" לא נמצא. מדליקים את השעון ומקרבים, או בוחרים מכל המכשירים', 'error', 15000,
+          { label: 'כל המכשירים', run: () => connectWatch({ ...opt, nameFilter: null, quick: false, all: true }) });
+        return;
+      }
       if (opt.known && !opt.batch) {
         // The list can only be opened by a click, so it is offered as a button.
         flash(e && e.name === 'NotInRange'
@@ -551,11 +634,16 @@
           opt.all ? null : { label: 'הצגת כל המכשירים', run: () => connectWatch({ ...opt, all: true }) });
       } else if (e && e.message === 'no-hr-service') {
         flash((e.deviceName || 'המכשיר') + ' לא משדר דופק. מפעילים בשעון "שידור דופק" ומנסים שוב', 'error', 15000);
+      } else if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError' || e.name === 'InvalidStateError')) {
+        flash('הדפדפן לא פתח את רשימת המכשירים. לוחצים שוב על "חיבור שעון". אם זה חוזר: מכבים ומדליקים Bluetooth במחשב, או סוגרים לשוניות אחרות שמחוברות ל-Bluetooth', 'error', 20000);
+      } else if (e && e.name === 'NetworkError') {
+        flash('לא הצלחתי להתחבר אל המכשיר. מקרבים אותו ומוודאים שהוא לא מחובר למכשיר אחר, ואז מנסים שוב', 'error', 15000);
       } else {
         flash('החיבור נכשל: ' + (e && e.message ? e.message : e), 'error', 15000);
       }
       return;
     }
+    clearTimeout(stuck);
     const id = src.id;
     let name = src.name;
     // Two devices with the same name (two iPhones): add the short tag so each can be told apart.
@@ -563,7 +651,7 @@
 
     // The browser's list cannot say whose device is whose (a phone shows up as an address). So, before the
     // device goes onto the trainee's tile, its heart rate is shown: it must match the number on her own watch or phone.
-    if (opt.forId && !studio() && !opt.known) {
+    if (opt.forId && !studio() && !opt.known && !opt.nameFilter) {
       const who = people.find(x => x.id === opt.forId);
       const verdict = await confirmWatch(who, name, () => (performance.now() - lastAt < 4000 ? lastBpm : 0));
       if (verdict !== 'ok') {
@@ -600,6 +688,8 @@
   async function reconnectAll() {
     const targets = reconnectTargets();
     if (!targets.length) return;
+    if (connecting) { flash('מתבצע חיבור. מסיימים קודם את הבחירה בחלון של הדפדפן', 'wait', 5000); return; }
+    connecting = true;
     const btns = [$('#btnReconnect'), $('#btnReconnect2')];
     btns.forEach(b => { b.disabled = true; });
     let ok = 0;
@@ -612,7 +702,7 @@
         if (known) await connectWatchInner({ known, forId: t.person ? t.person.id : undefined, batch: true, waitMs: 5000 });
         if (watches.has(t.deviceId)) ok++; else missed.push(t.label);
       }
-    } finally { btns.forEach(b => { b.disabled = false; }); }
+    } finally { connecting = false; btns.forEach(b => { b.disabled = false; }); }
     syncLive(); refillPeople(); ui.update();
     flash(ok + ' מתוך ' + targets.length + ' חוברו' + (missed.length ? '. לא נמצאו בטווח: ' + missed.join(', ') : ''), missed.length ? 'error' : '', 12000);
     if (studio() && ok) openBracelets();
@@ -892,6 +982,7 @@
   /* ---------- settings: people & watches ---------- */
   function refillPeople() {
     renderReconnect();
+    syncAwake();
     ui.fillPeople(people, id => {
       const w = watchOf(id);
       return w && { name: studio() ? labelOf(w.id) + ' · ' + w.name : w.name, state: w.state };

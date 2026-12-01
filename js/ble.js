@@ -41,16 +41,24 @@
       return this.device.name || this.gattName || ('מכשיר ' + BleSource.shortId(this.device.id));
     }
 
-    /** @param {{all?:boolean}} opt  all=true lists every nearby Bluetooth device, for watches
-     *  that broadcast heart rate without advertising the service. */
+    /** @param {{all?:boolean, nameFilter?:string, isTaken?:(id:string)=>boolean}} opt
+     *  all=true lists every nearby Bluetooth device, for watches that broadcast heart rate without
+     *  advertising the service. nameFilter lists only devices with exactly that name (the watch used
+     *  last time), so the list holds one entry. isTaken tells which devices are already on the board:
+     *  picking one of those again is refused before anything is connected, because connecting and
+     *  disconnecting the same device twice would cut the link of the trainee who already has it. */
     async connect(opt = {}) {
       if (!BleSource.supported) throw new Error('unsupported');
       this.onState('choosing');
       const optionalServices = ['heart_rate', 'battery_service', 'device_information', 'generic_access'];
       const device = await navigator.bluetooth.requestDevice(
-        opt.all ? { acceptAllDevices: true, optionalServices }
-                : { filters: [{ services: ['heart_rate'] }], optionalServices }
+        opt.nameFilter ? { filters: [{ name: opt.nameFilter }], optionalServices }
+        : opt.all ? { acceptAllDevices: true, optionalServices }
+                  : { filters: [{ services: ['heart_rate'] }], optionalServices }
       );
+      if (opt.isTaken && opt.isTaken(device.id)) {
+        throw Object.assign(new Error('already-connected'), { deviceName: device.name || ('מכשיר ' + BleSource.shortId(device.id)), deviceId: device.id });
+      }
       this.device = device;
       this.manual = false;
       device.addEventListener('gattserverdisconnected', this._gone);
@@ -70,8 +78,11 @@
 
     /** Connect to a device the browser already knows, without the list. It must be switched on and near:
      *  the connection is tried once the device is heard advertising (or after waitMs, if the browser cannot listen). */
-    async connectTo(device, waitMs = 8000) {
+    async connectTo(device, waitMs = 8000, isTaken) {
       if (!BleSource.supported) throw new Error('unsupported');
+      if (isTaken && isTaken(device.id)) {
+        throw Object.assign(new Error('already-connected'), { deviceName: device.name || ('מכשיר ' + BleSource.shortId(device.id)), deviceId: device.id });
+      }
       this.onState('connecting', { name: device.name || ('מכשיר ' + BleSource.shortId(device.id)) });
       await this._heard(device, waitMs);
       this.device = device;
@@ -137,25 +148,37 @@
       } catch (e) { /* no name to read: the short tag stands in */ }
     }
 
-    /** The link dropped by itself (out of range, watch asleep): try to get it back quietly. */
+    /** The link dropped by itself (out of range, watch asleep, a hiccup in the radio): keep trying to get it
+     *  back for as long as the watch is on the board. It only stops when the watch is disconnected on purpose,
+     *  so a watch that was away for a minute comes back by itself. Between attempts it waits until the watch
+     *  is heard advertising (when the browser can listen), so the radio is not hammered. */
     async _lost() {
       if (this._retrying) return;
       this._retrying = true;
       this.onState('reconnecting', { name: this.name });
-      for (let i = 0; i < 8; i++) {
-        await sleep(1500 + i * 1500);
-        if (this.manual || !this.device) { this._retrying = false; return; }
+      let pause = 1000;
+      while (!this.manual && this.device) {
+        await sleep(pause);
+        if (this.manual || !this.device) break;
+        try { await this._heard(this.device, 20000); } catch (e) { /* not heard yet: try anyway */ }
+        if (this.manual || !this.device) break;
         try {
           await this._open();
           this._retrying = false;
           this.onState('connected', { name: this.name, again: true });
           return;
-        } catch (e) { /* still away, try again */ }
+        } catch (e) {
+          if (e && e.message === 'no-hr-service') {            // it is a different device now: nothing to wait for
+            this._retrying = false;
+            const name = this.name;
+            this._cleanup();
+            this.onState('disconnected', { name });
+            return;
+          }
+        }
+        pause = Math.min(8000, Math.round(pause * 1.5));
       }
       this._retrying = false;
-      const name = this.name;
-      this._cleanup();
-      this.onState('disconnected', { name });
     }
 
     disconnect() {
