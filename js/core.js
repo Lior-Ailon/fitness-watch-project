@@ -107,3 +107,26 @@ window.HR = window.HR || {};
     avgOf(u) { return u.n ? Math.round(u.sum / u.n) : 0; }
   };
 })(window.HR);
+
+/* Problems that happen in the studio are written down on that computer, so they can be read afterwards
+   (help window, "problem log"). Nothing is sent anywhere. */
+(function (HR) {
+  const KEY = 'hr.log', OPEN = 'hr.open';
+  const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { return []; } };
+  HR.readLog = read;
+  HR.log = text => {
+    try {
+      const list = read();
+      list.push(new Date().toLocaleString('he-IL') + '  ' + String(text).slice(0, 300));
+      localStorage.setItem(KEY, JSON.stringify(list.slice(-80)));
+    } catch (e) { /* storage unavailable */ }
+  };
+  const mark = v => { try { localStorage.setItem(OPEN, v); } catch (e) { /* storage unavailable */ } };
+  window.addEventListener('error', e => HR.log('שגיאה: ' + e.message + ' (' + String(e.filename || '').split('/').pop() + ':' + e.lineno + ')'));
+  window.addEventListener('unhandledrejection', e => HR.log('שגיאה: ' + ((e.reason && ((e.reason.name || '') + ' ' + (e.reason.message || ''))) || e.reason)));
+  // A page that disappeared without saying goodbye last time crashed, or the browser was shut down by force.
+  try { if (localStorage.getItem(OPEN) === '1') HR.log('בפעם הקודמת הדף נסגר בפתאומיות (קריסה, או סגירה בכוח של הדפדפן)'); } catch (e) { /* storage unavailable */ }
+  mark('1');
+  window.addEventListener('pagehide', () => mark('0'));
+  window.addEventListener('pageshow', () => mark('1'));
+})(window.HR);

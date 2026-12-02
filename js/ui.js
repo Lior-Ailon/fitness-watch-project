@@ -142,6 +142,12 @@
     }
 
     /* ---------- per-second update ---------- */
+    /** Heartbeats arrive many times a second with a full class: redraw at most 4 times a second. */
+    requestUpdate() {
+      if (this._due) return;
+      this._due = setTimeout(() => { this._due = null; this.update(); }, 250);
+    }
+
     update() {
       const s = this.session;
       const now = performance.now();
@@ -159,6 +165,7 @@
         if (!stale) { counts[z.id]++; hrSum += u.hr; hrN++; }
 
         const t = this.tiles.get(u.id);
+        if (!t || !this.rows.has(u.id)) return;             // not drawn yet: the next build() adds it
         // 'demo' (simulated), 'on' (watch connected), 'lost' (reconnecting), 'none' (no watch yet)
         const ws = this.watchState ? this.watchState(u.id) : 'demo';
         const pending = u.id === this.pendingId;
@@ -176,7 +183,8 @@
         t.el.style.setProperty('--lvl', (frac * 100).toFixed(1));
         t.prog.style.strokeDashoffset = (RING_LEN * (1 - frac)).toFixed(1);
         t.badge.textContent = stale ? quiet : (z.tag || 'מנוחה');
-        t.crown.innerHTML = i < 3 ? crown(MEDAL[i]) : '';
+        const medal = i < 3 ? i : -1;
+        if (t.medal !== medal) { t.medal = medal; t.crown.innerHTML = medal < 0 ? '' : crown(MEDAL[medal]); }
 
         const r = this.rows.get(u.id);
         const visible = i < BOARD_ROWS;
@@ -186,7 +194,7 @@
         r.el.dataset.rank = i + 1;
         r.el.style.setProperty('--share', topPts > 0 ? (u.points / topPts * 100).toFixed(1) : '0');
         r.rank.textContent = (i + 1) + '.';
-        r.crown.innerHTML = i < 3 ? crown(MEDAL[i]) : '';
+        if (r.medal !== medal) { r.medal = medal; r.crown.innerHTML = medal < 0 ? '' : crown(MEDAL[medal]); }
         r.pts.textContent = Math.floor(u.points);
       });
 

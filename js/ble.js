@@ -79,22 +79,19 @@
     }
 
     /** Connect to a device the browser already knows, without the list. It must be switched on and near.
-     *  Listening for it first helps some systems find it again, but not every Chrome reports what it hears
-     *  (on Windows the listening may stay silent), so the connection is tried either way. */
+     *  The board does not use the browser's experimental "listen for advertisements" calls: they are silent
+     *  on Windows and are a suspect when the page crashes. The connection is simply tried, with a time limit. */
     async connectTo(device, waitMs = 8000, isTaken) {
       if (!BleSource.supported) throw new Error('unsupported');
       if (isTaken && isTaken(device.id)) {
         throw Object.assign(new Error('already-connected'), { deviceName: device.name || ('מכשיר ' + BleSource.shortId(device.id)), deviceId: device.id });
       }
       this.onState('connecting', { name: device.name || ('מכשיר ' + BleSource.shortId(device.id)) });
-      try { await this._heard(device, Math.min(waitMs, 4000)); } catch (e) { /* not heard: try to connect anyway */ }
       this.device = device;
       this.manual = false;
       device.addEventListener('gattserverdisconnected', this._gone);
-      let timer = null;
       try {
-        const tooLong = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), Math.max(8000, waitMs)); });
-        await Promise.race([this._open(), tooLong]);
+        await this._openWithin(waitMs);
       } catch (e) {
         this.manual = true;
         try { device.gatt.disconnect(); } catch (x) { /* never connected */ }
@@ -102,28 +99,15 @@
         this._cleanup();
         if (e && e.message === 'no-hr-service') { e.deviceName = name; throw e; }
         throw Object.assign(new Error('not-in-range'), { name: 'NotInRange', cause: e });
-      } finally { clearTimeout(timer); }
+      }
       this.onState('connected', { name: this.name });
     }
 
-    /** Resolves once the device is heard advertising; rejects with name "NotInRange" after waitMs. */
-    _heard(device, waitMs) {
-      if (typeof device.watchAdvertisements !== 'function') return Promise.resolve();
-      return new Promise((resolve, reject) => {
-        const ac = new AbortController();
-        let over = false;
-        const end = heard => {
-          if (over) return;
-          over = true;
-          clearTimeout(timer); device.removeEventListener('advertisementreceived', onAd); ac.abort();
-          if (heard) resolve(); else reject(Object.assign(new Error('not-in-range'), { name: 'NotInRange' }));
-        };
-        const onAd = () => end(true);
-        const timer = setTimeout(() => end(false), waitMs);
-        device.addEventListener('advertisementreceived', onAd);
-        // A browser that cannot listen to this device is not a reason to give up: just try to connect.
-        device.watchAdvertisements({ signal: ac.signal }).catch(() => end(true));
-      });
+    /** _open with a time limit: a connection to a device that is not there can otherwise hang for minutes. */
+    _openWithin(ms) {
+      let timer = null;
+      const tooLong = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); });
+      return Promise.race([this._open(), tooLong]).finally(() => clearTimeout(timer));
     }
 
     async _open() {
@@ -155,24 +139,23 @@
 
     /** The link dropped by itself (out of range, watch asleep, a hiccup in the radio): keep trying to get it
      *  back for as long as the watch is on the board. It only stops when the watch is disconnected on purpose,
-     *  so a watch that was away for a minute comes back by itself. Between attempts it waits until the watch
-     *  is heard advertising (when the browser can listen), so the radio is not hammered. */
+     *  so a watch that was away for a minute comes back by itself. The pauses grow (up to 20 s), and each try
+     *  has a time limit and is cancelled when it passes, so tries never pile up on the computer's Bluetooth. */
     async _lost() {
       if (this._retrying) return;
       this._retrying = true;
       this.onState('reconnecting', { name: this.name });
-      let pause = 1000;
+      let pause = 1500;
       while (!this.manual && this.device) {
         await sleep(pause);
         if (this.manual || !this.device) break;
-        try { await this._heard(this.device, 20000); } catch (e) { /* not heard yet: try anyway */ }
-        if (this.manual || !this.device) break;
         try {
-          await this._open();
+          await this._openWithin(12000);
           this._retrying = false;
           this.onState('connected', { name: this.name, again: true });
           return;
         } catch (e) {
+          if (!this.device) break;
           if (e && e.message === 'no-hr-service') {            // it is a different device now: nothing to wait for
             this._retrying = false;
             const name = this.name;
@@ -180,8 +163,9 @@
             this.onState('disconnected', { name });
             return;
           }
+          try { this.device.gatt.disconnect(); } catch (x) { /* nothing to cancel */ }
         }
-        pause = Math.min(8000, Math.round(pause * 1.5));
+        pause = Math.min(20000, Math.round(pause * 1.6));
       }
       this._retrying = false;
     }
@@ -203,7 +187,9 @@
     /** Heart Rate Measurement: flags byte, then 8-bit or 16-bit bpm (flag bit 0). */
     _onValue(e) {
       const dv = e.target.value;
+      if (!dv || dv.byteLength < 2) return;                    // a broken packet from the device
       const flags = dv.getUint8(0);
+      if ((flags & 1) && dv.byteLength < 3) return;
       const bpm = (flags & 1) ? dv.getUint16(1, true) : dv.getUint8(1);
       const now = performance.now();
       const dt = Math.min(2, Math.max(0.2, (now - this.last) / 1000));

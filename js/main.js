@@ -264,12 +264,41 @@
     }
   }, 60000);
 
+  /* ---------- a crash or a reload does not lose the running workout ----------
+     The numbers are copied to the computer every few seconds. A page opened again within 20 minutes
+     continues the same workout; only the watches have to be connected again. */
+  const SNAP = 'hr.snapshot';
+  function takeSnapshot() {
+    if (mode !== 'live' || session.ended || !sessionKey) return;
+    const users = session.users.filter(u => u.n > 0).map(u => ({ ...u, zone: u.zone.id, history: u.history.slice(-900), live: false, lastSeen: 0 }));
+    if (!users.length) return;
+    try { localStorage.setItem(SNAP, JSON.stringify({ at: Date.now(), key: sessionKey, start: sessionStart, elapsed: session.elapsed, users })); }
+    catch (e) { /* no room: the server copy is still there */ }
+  }
+  const dropSnapshot = () => { try { localStorage.removeItem(SNAP); } catch (e) { /* storage unavailable */ } };
+  function readSnapshot() {
+    try {
+      const s = JSON.parse(localStorage.getItem(SNAP));
+      return s && Array.isArray(s.users) && s.users.length && Date.now() - s.at < 20 * 60000 ? s : null;
+    } catch (e) { return null; }
+  }
+  function restoreSnapshot(s) {
+    sessionKey = s.key; sessionStart = s.start; unsaved = true;
+    session.users = s.users.map(u => ({ ...u, zone: HR.ZONES[u.zone] || HR.ZONES[0] }));
+    session.elapsed = s.elapsed;
+    ui.build(); ui.update();
+    takeSnapshot();
+  }
+  setInterval(takeSnapshot, 5000);
+  window.addEventListener('pagehide', takeSnapshot);
+
   /** Real board: the clock starts with the first heartbeat that arrives. */
   function startLive(keepWearers) {
     demo.stop();
     clearInterval(liveTimer);
     saveSession();                                     // keep the workout that is about to be replaced
     sessionKey = null; unsaved = false;
+    dropSnapshot();
     // Studio bracelets stay connected but belong to nobody: who wears which one is chosen again.
     // A trainee's own watch stays hers.
     if (!keepWearers) for (const w of watches.values()) if (kindOf(w.id) === 'bracelet') w.userId = null;
@@ -350,6 +379,7 @@
   function endWorkout() {
     demo.stop();
     session.ended = true;
+    dropSnapshot();                                    // a finished workout is not reopened
     ui.showSummary();
     const noServer = HR.Api.available === false;       // a static copy of the site: nothing is saved anywhere
     setSaveNote(mode === 'live' && unsaved && !noServer ? 'שומר בהיסטוריה…' : '', '');
@@ -396,7 +426,7 @@
     if (!liveRunning) { liveRunning = true; if (!sessionKey) { sessionKey = newKey(); sessionStart = Date.now(); } }
     unsaved = true;
     session.push(w.userId, bpm, dt);
-    ui.update();
+    ui.requestUpdate();
   }
 
   function dropWatch(devId) {
@@ -619,6 +649,20 @@
     });
   }
 
+  /** What happens to a watch on the board after it was connected: the link drops, comes back, or is gone. */
+  function linkState(devId, src, state, info) {
+    const w = devId ? watches.get(devId) : null;
+    if (!w || w.src !== src) return;
+    HR.log(w.name + ': ' + (state === 'reconnecting' ? 'התנתק, מנסה לחבר מחדש' : state === 'disconnected' ? 'נותק' : info && info.again ? 'חזר להתחבר' : state));
+    if (state === 'reconnecting') { w.state = 'lost'; flash(info.name + ' התנתק, מנסה לחבר מחדש', 'wait', 8000); ui.requestUpdate(); }
+    else if (state === 'connected' && info && info.again) { w.state = 'on'; flash(info.name + ' חזר להיות מחובר'); ui.requestUpdate(); }
+    else if (state === 'disconnected') {
+      watches.delete(devId);
+      if (!info || !info.manual) flash(((info && info.name) || 'השעון') + ' התנתק. לוחצים על "חיבור שעון" כדי לחבר שוב', 'error', 12000);
+      syncLive(); refillPeople();
+    }
+  }
+
   async function connectWatchInner(opt) {
     if (!HR.BleSource.supported) { showHelp(); return; }
 
@@ -635,13 +679,7 @@
             { label: 'ניסיון חוזר', run: () => { connecting = false; connectWatch({ ...opt, quick: false, known: null, nameFilter: null }); } }), 45000);
         }
         else if (state === 'connecting') flash('מתחבר אל ' + info.name, 'wait', 0);
-        else if (state === 'reconnecting') { const w = watches.get(devId); if (w) w.state = 'lost'; flash(info.name + ' התנתק, מנסה לחבר מחדש', 'wait', 0); ui.update(); }
-        else if (state === 'connected' && info.again) { const w = watches.get(devId); if (w) w.state = 'on'; flash(info.name + ' חזר להיות מחובר'); ui.update(); }
-        else if (state === 'disconnected' && devId && watches.get(devId) && watches.get(devId).src === src) {
-          watches.delete(devId);
-          if (!info || !info.manual) flash(((info && info.name) || 'השעון') + ' התנתק. לוחצים על "חיבור שעון" כדי לחבר שוב', 'error', 12000);
-          syncLive(); refillPeople();
-        }
+        else linkState(devId, src, state, info);
       }
     );
     const isTaken = id => watches.has(id);       // a device that is on the board must not be connected a second time
@@ -650,6 +688,7 @@
       else await src.connect({ all: !!opt.all, nameFilter: opt.nameFilter || null, exclude: uniqueNames().filter(n => n !== opt.nameFilter), isTaken });
     } catch (e) {
       clearTimeout(stuck);
+      HR.log('חיבור לא הצליח: ' + ((e && (e.name + ' ' + e.message)) || e));
       if (e && e.message === 'already-connected') {
         const w = watches.get(e.deviceId), p = w && people.find(x => x.id === w.userId);
         if (!opt.batch) flash('"' + e.deviceName + '" כבר מחובר' + (p ? ' אל ' + p.name : '') + '. בוחרים מכשיר אחר', 'error', 15000,
@@ -730,15 +769,81 @@
     }
   }
 
-  const pv = { checked: new Set(), status: new Map(), leaving: false };   // status by device id: 'busy' | 'missed'
+  // status by device id: 'busy' | 'missed'. probe: what is in the area, by device id: { state, bpm, at, src, pending }
+  const pv = { checked: new Set(), status: new Map(), leaving: false, probe: new Map(), run: 0, timer: null };
 
   async function openPrevious() {
     if (mode !== 'live') return;
     await refreshKnown();
+    releaseProbes();
     pv.checked.clear(); pv.status.clear(); pv.leaving = false;
     $('#pvFind').value = '';
     renderPrevious();
     if (!$('#prev').open) $('#prev').showModal();
+    clearInterval(pv.timer);
+    pv.timer = setInterval(refreshProbeText, 1000);
+    probeNearby();
+  }
+
+  /* A device that is in the area turns green. While the dialog is open the board tries the devices the browser
+     keeps, one at a time; a green row shows the live heart rate and connecting it is immediate. The ones that
+     were not chosen are let go when the dialog closes. */
+  async function probeNearby() {
+    const run = ++pv.run;
+    for (const t of reconnectTargets()) {
+      if (run !== pv.run || !$('#prev').open) return;
+      if (connecting || !knownIds.has(t.deviceId) || pv.probe.has(t.deviceId)) continue;
+      const rec = { state: 'checking', bpm: 0, at: 0, src: null, pending: null };
+      pv.probe.set(t.deviceId, rec);
+      renderPrevious();
+      rec.pending = (async () => {
+        const known = await HR.BleSource.knownDevice(t.deviceId);
+        if (!known) { rec.state = 'away'; return; }
+        const src = new HR.BleSource(
+          bpm => { rec.bpm = bpm; rec.at = performance.now(); },
+          state => { if (state === 'reconnecting') { rec.state = 'away'; rec.src = null; src.disconnect(); renderPrevious(); } });
+        try { await src.connectTo(known, 6000, id => watches.has(id)); rec.state = 'near'; rec.src = src; }
+        catch (e) { rec.state = 'away'; }
+      })();
+      await rec.pending;
+      if (pv.probe.get(t.deviceId) !== rec) { if (rec.src) rec.src.disconnect(); return; }   // the dialog was closed meanwhile
+      renderPrevious();
+    }
+  }
+
+  function releaseProbes() {
+    pv.run++;
+    for (const [id, rec] of pv.probe) if (rec.src && !watches.has(id)) rec.src.disconnect();
+    pv.probe.clear();
+  }
+
+  function deviceText(t) {
+    const state = pv.status.get(t.deviceId), rec = pv.probe.get(t.deviceId);
+    if (state === 'busy') return t.device + ' · מתחבר…';
+    if (rec && rec.state === 'near') return t.device + ' · בסביבה' + (rec.bpm && performance.now() - rec.at < 5000 ? ' · דופק ' + rec.bpm : '');
+    if (rec && rec.state === 'checking') return t.device + ' · בודק אם בסביבה…';
+    if (state === 'missed' || (rec && rec.state === 'away')) return t.device + ' · לא נמצא כרגע';
+    return t.device;
+  }
+
+  function refreshProbeText() {
+    const all = reconnectTargets();
+    for (const row of document.querySelectorAll('#pvList .pv-row')) {
+      const t = all.find(x => x.deviceId === row.dataset.id);
+      if (t) row.querySelector('small').textContent = deviceText(t);
+    }
+  }
+
+  /** Take a watch that was already connected while checking the area straight onto the board. */
+  async function adopt(t, rec) {
+    const src = rec.src, id = t.deviceId;
+    rec.src = null;
+    src.onBpm = (bpm, dt) => onBpm(id, bpm, dt);
+    src.onState = (state, info) => linkState(id, src, state, info);
+    let name = src.name;
+    if ([...watches.values()].some(w => w.id !== id && w.name === name)) name += ' · ' + HR.BleSource.shortId(id);
+    const ok = await attach(id, src, name, t.person ? t.person.id : undefined, true, t.person ? 'watch' : 'bracelet');
+    if (!ok) src.disconnect();
   }
 
   function syncGo() {
@@ -757,14 +862,16 @@
       const state = pv.status.get(t.deviceId);
       const direct = knownIds.has(t.deviceId) && state !== 'missed';      // can it be connected with no browser list?
       const row = document.createElement('div');
-      row.className = 'pv-row'; row.dataset.state = state || '';
+      const rec = pv.probe.get(t.deviceId);
+      row.className = 'pv-row'; row.dataset.state = state || ''; row.dataset.id = t.deviceId;
+      row.dataset.near = rec && rec.state === 'near' ? '1' : '';
       const label = document.createElement('label');
       const box = document.createElement('input');
       box.type = 'checkbox'; box.checked = pv.checked.has(t.deviceId); box.disabled = !direct || state === 'busy';
       box.addEventListener('change', () => { if (box.checked) pv.checked.add(t.deviceId); else pv.checked.delete(t.deviceId); syncGo(); });
       const text = document.createElement('span'), name = document.createElement('b'), dev = document.createElement('small');
       name.textContent = t.label;
-      dev.textContent = state === 'busy' ? 'מתחבר…' : state === 'missed' ? t.device + ' · לא ענה' : t.device;
+      dev.textContent = deviceText(t);
       text.append(name, dev); label.append(box, text);
       const btn = document.createElement('button');
       btn.type = 'button'; btn.className = 'mini-btn'; btn.disabled = state === 'busy' || connecting;
@@ -789,12 +896,19 @@
     if (!targets.length) return;
     if (connecting) { flash('מתבצע חיבור. מסיימים קודם את הבחירה בחלון של הדפדפן', 'wait', 5000); return; }
     connecting = true;
+    pv.run++;                                              // stop looking around while connecting
     let ok = 0;
     try {
       for (const t of targets) {
         pv.status.set(t.deviceId, 'busy'); renderPrevious();
-        const known = await HR.BleSource.knownDevice(t.deviceId);
-        if (known) await connectWatchInner({ known, forId: t.person ? t.person.id : undefined, kind: t.person ? 'watch' : 'bracelet', batch: true, waitMs: 8000 });
+        const rec = pv.probe.get(t.deviceId);
+        if (rec && rec.pending) await rec.pending;
+        if (rec && rec.src && rec.src.connected) await adopt(t, rec);
+        else {
+          const known = await HR.BleSource.knownDevice(t.deviceId);
+          if (known) await connectWatchInner({ known, forId: t.person ? t.person.id : undefined, kind: t.person ? 'watch' : 'bracelet', batch: true, waitMs: 8000 });
+        }
+        pv.probe.delete(t.deviceId);
         pv.checked.delete(t.deviceId);
         if (watches.has(t.deviceId)) { ok++; pv.status.delete(t.deviceId); } else pv.status.set(t.deviceId, 'missed');
       }
@@ -802,7 +916,7 @@
     syncLive(); refillPeople(); ui.update();
     const missed = targets.length - ok;
     flash(ok + ' מתוך ' + targets.length + ' חוברו' + (missed ? '. ליד מי שלא ענה לוחצים "בחירה מהרשימה"' : ''), missed ? 'error' : '', 12000);
-    if (!missed) $('#prev').close(); else renderPrevious();
+    if (!missed) $('#prev').close(); else { renderPrevious(); probeNearby(); }
   }
 
   $('#btnReconnect').addEventListener('click', openPrevious);
@@ -812,6 +926,7 @@
   $('#pvFind').addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
   $('#prev').addEventListener('click', e => { if (e.target === $('#prev')) $('#prev').close(); });
   $('#prev').addEventListener('close', () => {
+    clearInterval(pv.timer); releaseProbes();
     // Bracelets come back without a wearer: ask who wears which (unless the browser's list is about to open).
     if (!pv.leaving && [...watches.values()].some(w => kindOf(w.id) === 'bracelet' && !w.userId)) openBracelets();
     pv.leaving = false;
@@ -1081,7 +1196,17 @@
     }, 1000);
   }
 
+  function fillLog() {
+    const list = HR.readLog();
+    $('#logText').textContent = list.length ? list.slice(-30).reverse().join('\n') : 'אין תקלות רשומות.';
+  }
+  $('#logCopy').addEventListener('click', async e => {
+    try { await navigator.clipboard.writeText(navigator.userAgent + '\n' + HR.readLog().join('\n')); e.target.textContent = 'הועתק'; }
+    catch (x) { e.target.textContent = 'לא הצלחתי להעתיק'; }
+  });
+
   function showHelp() {
+    fillLog();
     $('#helpUnsupported').hidden = HR.BleSource.supported || isLocal;
     $('#help').showModal();
   }
@@ -1312,7 +1437,12 @@
   applyEquip();
   fillSettings();
   renderRoomChip();
+  const snapshot = readSnapshot();                    // read before the board starts fresh
   setMode(mode);
+  if (mode === 'live' && snapshot) {
+    restoreSnapshot(snapshot);
+    flash('האימון שהיה פתוח שוחזר. מחברים שוב את השעונים דרך "שעונים קודמים"', 'wait', 15000);
+  }
   if (mode === 'live' && !roomName()) openRooms();    // first run: ask which room before anything starts
 
   if (params.get('summary') === '1') endWorkout();   // handy for design checks

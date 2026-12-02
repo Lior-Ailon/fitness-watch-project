@@ -728,11 +728,18 @@ dialog.hist#bracelets { width: min(56rem, 94vw); }
 .tile.pending .badge { background: var(--paper); }
 .w-tag { max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
 
+.log-text { max-height: 12rem; overflow: auto; margin: 0 0 .6rem; padding: .7rem .9rem; font: .85rem/1.5 var(--font); white-space: pre-wrap; color: var(--ink-dim); background: var(--bg); border: 1px solid var(--line); border-radius: .8rem; }
+#help .mini-btn { margin-block-end: 1.2rem; }
+
 /* watches from before: who arrived today */
 .pv-find { padding: .55rem .8rem; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong); border-radius: .8rem; }
 .pv-find:focus { outline: none; border-color: var(--accent, #8f9bff); box-shadow: 0 0 0 .2rem rgb(143 155 255 / .25); }
 .pv-list { display: grid; gap: .45rem; max-height: 45vh; overflow: auto; padding-block: .1rem; }
 .pv-row { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: .55rem .8rem; background: rgb(255 255 255 / .04); border: 1px solid var(--line); border-radius: .9rem; }
+/* the device is in the area */
+.pv-row[data-near="1"] { border-color: var(--z3); background: rgb(39 214 128 / .14); box-shadow: 0 0 1.2rem rgb(39 214 128 / .22); }
+.pv-row[data-near="1"] small { color: var(--z3); font-weight: 700; }
+.pv-green { color: var(--z3); }
 .pv-row[data-state="busy"] { border-color: var(--z4); }
 .pv-row[data-state="missed"] { border-color: rgb(255 61 90 / .5); }
 .pv-row label { display: flex; align-items: center; gap: .8rem; min-width: 0; cursor: pointer; }
@@ -876,10 +883,8 @@ body {
   background-attachment: fixed;
 }
 
-.bar, .board, .legend, .s-title, .podium, .s-table-wrap, .empty-steps li, .watch-chip {
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
-}
+/* No backdrop blur anywhere: with a board that redraws all the time it is heavy for the graphics card of a
+   modest laptop, and over a still background it adds almost nothing. */
 .bar { border-radius: 1.7rem; }
 .kpi { border-inline-end-color: rgb(170 180 255 / .08); }
 .title h1 {
@@ -925,8 +930,6 @@ body {
 .icon-btn, .pill-btn {
   background: rgb(255 255 255 / .05);
   border-color: rgb(255 255 255 / .10);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
 }
 .icon-btn:hover, .pill-btn:hover { background: rgb(255 255 255 / .11); border-color: rgb(255 255 255 / .22); }
 .pill-btn.solid, .primary {
@@ -959,14 +962,12 @@ body {
 
 /* dialogs and form fields */
 dialog {
-  background: linear-gradient(180deg, rgb(255 255 255 / .07), rgb(255 255 255 / .015) 50%), rgb(13 18 40 / .88);
-  -webkit-backdrop-filter: blur(26px) saturate(150%);
-  backdrop-filter: blur(26px) saturate(150%);
+  background: linear-gradient(180deg, rgb(255 255 255 / .07), rgb(255 255 255 / .015) 50%), #0d1228;
   border-color: rgb(255 255 255 / .12);
   border-radius: 1.9rem;
   box-shadow: inset 0 1px 0 rgb(255 255 255 / .09), 0 2.4rem 6rem rgb(0 0 0 / .6);
 }
-dialog::backdrop { background: rgb(3 5 14 / .72); backdrop-filter: blur(8px); }
+dialog::backdrop { background: rgb(3 5 14 / .82); backdrop-filter: none; }
 .field select, .field input, .roster select, .roster input[type=text], .roster input[type=number],
 .br-who, .br-new input, .br-new select, .hi-who select { border-radius: .8rem; }
 .field select, .field input, .roster select, .roster input[type=text], .roster input[type=number],
