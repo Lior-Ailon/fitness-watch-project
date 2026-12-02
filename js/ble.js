@@ -41,21 +41,23 @@
       return this.device.name || this.gattName || ('מכשיר ' + BleSource.shortId(this.device.id));
     }
 
-    /** @param {{all?:boolean, nameFilter?:string, isTaken?:(id:string)=>boolean}} opt
+    /** @param {{all?:boolean, nameFilter?:string, exclude?:string[], isTaken?:(id:string)=>boolean}} opt
      *  all=true lists every nearby Bluetooth device, for watches that broadcast heart rate without
      *  advertising the service. nameFilter lists only devices with exactly that name (the watch used
-     *  last time), so the list holds one entry. isTaken tells which devices are already on the board:
-     *  picking one of those again is refused before anything is connected, because connecting and
-     *  disconnecting the same device twice would cut the link of the trainee who already has it. */
+     *  last time), so the list holds one entry. exclude = names to leave out of the list (devices that
+     *  are connected already; Chrome 114+, older versions ignore it). isTaken tells which devices are
+     *  already on the board: picking one of those again is refused before anything is connected, because
+     *  connecting and disconnecting the same device twice would cut the link of the trainee who has it. */
     async connect(opt = {}) {
       if (!BleSource.supported) throw new Error('unsupported');
       this.onState('choosing');
       const optionalServices = ['heart_rate', 'battery_service', 'device_information', 'generic_access'];
-      const device = await navigator.bluetooth.requestDevice(
-        opt.nameFilter ? { filters: [{ name: opt.nameFilter }], optionalServices }
+      const request = opt.nameFilter ? { filters: [{ name: opt.nameFilter }], optionalServices }
         : opt.all ? { acceptAllDevices: true, optionalServices }
-                  : { filters: [{ services: ['heart_rate'] }], optionalServices }
-      );
+                  : { filters: [{ services: ['heart_rate'] }], optionalServices };
+      // Chrome allows an exclusion list only next to filters.
+      if (request.filters && opt.exclude && opt.exclude.length) request.exclusionFilters = opt.exclude.map(name => ({ name }));
+      const device = await navigator.bluetooth.requestDevice(request);
       if (opt.isTaken && opt.isTaken(device.id)) {
         throw Object.assign(new Error('already-connected'), { deviceName: device.name || ('מכשיר ' + BleSource.shortId(device.id)), deviceId: device.id });
       }
@@ -76,28 +78,31 @@
       this.onState('connected', { name: this.name });
     }
 
-    /** Connect to a device the browser already knows, without the list. It must be switched on and near:
-     *  the connection is tried once the device is heard advertising (or after waitMs, if the browser cannot listen). */
+    /** Connect to a device the browser already knows, without the list. It must be switched on and near.
+     *  Listening for it first helps some systems find it again, but not every Chrome reports what it hears
+     *  (on Windows the listening may stay silent), so the connection is tried either way. */
     async connectTo(device, waitMs = 8000, isTaken) {
       if (!BleSource.supported) throw new Error('unsupported');
       if (isTaken && isTaken(device.id)) {
         throw Object.assign(new Error('already-connected'), { deviceName: device.name || ('מכשיר ' + BleSource.shortId(device.id)), deviceId: device.id });
       }
       this.onState('connecting', { name: device.name || ('מכשיר ' + BleSource.shortId(device.id)) });
-      await this._heard(device, waitMs);
+      try { await this._heard(device, Math.min(waitMs, 4000)); } catch (e) { /* not heard: try to connect anyway */ }
       this.device = device;
       this.manual = false;
       device.addEventListener('gattserverdisconnected', this._gone);
+      let timer = null;
       try {
-        await this._open();
+        const tooLong = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), Math.max(8000, waitMs)); });
+        await Promise.race([this._open(), tooLong]);
       } catch (e) {
         this.manual = true;
         try { device.gatt.disconnect(); } catch (x) { /* never connected */ }
         const name = device.name;
         this._cleanup();
-        if (e && e.message === 'no-hr-service') e.deviceName = name;
-        throw e;
-      }
+        if (e && e.message === 'no-hr-service') { e.deviceName = name; throw e; }
+        throw Object.assign(new Error('not-in-range'), { name: 'NotInRange', cause: e });
+      } finally { clearTimeout(timer); }
       this.onState('connected', { name: this.name });
     }
 

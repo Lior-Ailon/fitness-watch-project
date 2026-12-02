@@ -429,6 +429,16 @@
     const p = people.find(x => x.id === w.userId);
     return w.name + (p ? ' (' + p.name + ')' : '');
   }).join(', ');
+  /** Names that single out one connected device (they carry a serial number, like "H1_91333"). Those are left
+      out of the browser's list. A shared name, like a phone app's, is not: that would hide every other phone too. */
+  const uniqueNames = () => [...watches.values()].map(w => (w.src.device && w.src.device.name) || '').filter(n => /\d{3,}/.test(n));
+  /** Ids of the devices the browser keeps (none where it keeps none): only those connect with no list at all. */
+  let knownIds = new Set();
+  async function refreshKnown() {
+    if (!HR.BleSource.canReconnect) { knownIds = new Set(); return; }
+    try { knownIds = new Set((await navigator.bluetooth.getDevices()).map(d => d.id)); }
+    catch (e) { knownIds = new Set(); }
+  }
 
   /** Ask who wears the watch that was just connected. Resolves to a person, or null on cancel. */
   function askAssign(deviceName, suggestedId, before) {
@@ -465,7 +475,7 @@
         // A trainee whose watch was connected before can get it back with one press, without the browser's list.
         const quick = $('#asQuick');
         // Quick = the browser remembers the watch (no list at all), or else the list is filtered to its name (one entry).
-        const direct = !bracelet && !!(p && rememberedId(p) && HR.BleSource.canReconnect);
+        const direct = !bracelet && !!(p && rememberedId(p) && knownIds.has(rememberedId(p)));   // the browser really has it
         const byName = !bracelet && !direct && !!rememberedName(p);
         quick.hidden = !(direct || byName);
         if (!quick.hidden) quick.textContent = (direct ? 'חיבור מהיר: ' : 'חיבור מהיר (בחירה אחת): ') + (p.deviceName || 'השעון הקודם');
@@ -551,7 +561,8 @@
   async function connectWatchCore(opt) {
     // With the local bridge running, all the waiting watches are on one screen. opt.web = the browser's own list.
     if (isLocal && !opt.web && await bridgeList()) { openCheckin(opt.forId); return; }
-    if (!opt.forId && !studio()) {
+    if (!opt.forId && !opt.deviceFirst && !studio()) {
+      await refreshKnown();
       const free = people.filter(p => !watchOf(p.id));
       const p = await askAssign('', free[0] && free[0].id, true);
       if (!p) return;
@@ -636,7 +647,7 @@
     const isTaken = id => watches.has(id);       // a device that is on the board must not be connected a second time
     try {
       if (opt.known) await src.connectTo(opt.known, opt.waitMs || 8000, isTaken);
-      else await src.connect({ all: !!opt.all, nameFilter: opt.nameFilter || null, isTaken });
+      else await src.connect({ all: !!opt.all, nameFilter: opt.nameFilter || null, exclude: uniqueNames().filter(n => n !== opt.nameFilter), isTaken });
     } catch (e) {
       clearTimeout(stuck);
       if (e && e.message === 'already-connected') {
@@ -699,51 +710,112 @@
     if (!ok) { devId = null; if (!old) src.disconnect(); else watches.delete(id); restChip(); flash('החיבור בוטל', '', 4000); }
   }
 
-  /* ---------- everything that was connected before, in one press ---------- */
-  /** Devices the browser remembers that are not on the board now: a trainee's own watches (each goes back to her),
-      and the studio's numbered bracelets (these come back unassigned: the wearers are chosen again). */
+  /* ---------- watches from before: who arrived today? ---------- */
+  /** Devices used before that are not on the board now: a trainee's own watches and the studio's numbered bracelets.
+      Not everyone comes to every workout, so they are offered to choose from and never connected all at once. */
   function reconnectTargets() {
-    if (mode !== 'live' || !HR.BleSource.canReconnect) return [];
-    const watchesOf = people.filter(p => rememberedId(p) && kindOf(rememberedId(p)) !== 'bracelet' && !watchOf(p.id) && !watches.has(rememberedId(p)))
-      .map(p => ({ deviceId: rememberedId(p), label: p.name, person: p }));
-    const braceletsOf = bracelets.filter(b => !String(b.id).startsWith('bridge:') && kindOf(b.id) === 'bracelet' && !watches.has(b.id))
-      .map(b => ({ deviceId: b.id, label: showLabel(b.label), person: null }));
-    return [...watchesOf, ...braceletsOf];
+    if (mode !== 'live' || !HR.BleSource.supported) return [];
+    const own = people.filter(p => rememberedId(p) && kindOf(rememberedId(p)) !== 'bracelet' && !watchOf(p.id) && !watches.has(rememberedId(p)))
+      .map(p => ({ deviceId: rememberedId(p), label: p.name, device: p.deviceName || 'שעון', filter: rememberedName(p), person: p }));
+    const studios = bracelets.filter(b => !String(b.id).startsWith('bridge:') && kindOf(b.id) === 'bracelet' && !watches.has(b.id))
+      .map(b => ({ deviceId: b.id, label: showLabel(b.label), device: b.deviceName || 'צמיד', filter: /\d{3,}/.test(b.deviceName || '') ? b.deviceName : null, person: null }));
+    return [...own, ...studios];
   }
 
   function renderReconnect() {
-    const t = reconnectTargets(), n = t.length, onlyBracelets = t.every(x => !x.person);
+    const n = reconnectTargets().length;
     for (const b of [$('#btnReconnect'), $('#btnReconnect2')]) {
       b.hidden = n === 0;
-      b.textContent = n === 1 ? (onlyBracelets ? 'חיבור הצמיד הקודם' : 'חיבור השעון הקודם') : 'חיבור ' + n + (onlyBracelets ? ' צמידים' : ' שעונים') + ' קודמים';
+      b.textContent = 'שעונים קודמים (' + n + ')';
     }
   }
 
-  async function reconnectAll() {
-    const targets = reconnectTargets();
+  const pv = { checked: new Set(), status: new Map(), leaving: false };   // status by device id: 'busy' | 'missed'
+
+  async function openPrevious() {
+    if (mode !== 'live') return;
+    await refreshKnown();
+    pv.checked.clear(); pv.status.clear(); pv.leaving = false;
+    $('#pvFind').value = '';
+    renderPrevious();
+    if (!$('#prev').open) $('#prev').showModal();
+  }
+
+  function syncGo() {
+    const n = pv.checked.size, go = $('#pvGo');
+    go.disabled = !n || connecting;
+    go.textContent = n ? 'חיבור המסומנים (' + n + ')' : 'חיבור המסומנים';
+  }
+
+  function renderPrevious() {
+    const list = $('#pvList');
+    list.innerHTML = '';
+    const q = $('#pvFind').value.trim(), all = reconnectTargets();
+    const shown = all.filter(t => !q || t.label.includes(q) || t.device.includes(q));
+    $('#pvEmpty').hidden = shown.length > 0;
+    for (const t of shown) {
+      const state = pv.status.get(t.deviceId);
+      const direct = knownIds.has(t.deviceId) && state !== 'missed';      // can it be connected with no browser list?
+      const row = document.createElement('div');
+      row.className = 'pv-row'; row.dataset.state = state || '';
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox'; box.checked = pv.checked.has(t.deviceId); box.disabled = !direct || state === 'busy';
+      box.addEventListener('change', () => { if (box.checked) pv.checked.add(t.deviceId); else pv.checked.delete(t.deviceId); syncGo(); });
+      const text = document.createElement('span'), name = document.createElement('b'), dev = document.createElement('small');
+      name.textContent = t.label;
+      dev.textContent = state === 'busy' ? 'מתחבר…' : state === 'missed' ? t.device + ' · לא ענה' : t.device;
+      text.append(name, dev); label.append(box, text);
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'mini-btn'; btn.disabled = state === 'busy' || connecting;
+      btn.textContent = direct ? 'חיבור' : 'בחירה מהרשימה';
+      btn.addEventListener('click', () => (direct ? connectKnown([t]) : pickFromList(t)));
+      row.append(label, btn);
+      list.appendChild(row);
+    }
+    $('#pvNote').hidden = !all.some(t => !knownIds.has(t.deviceId));
+    syncGo();
+  }
+
+  /** The browser's list, filtered to that watch when its name singles it out. A list opens only from a click. */
+  function pickFromList(t) {
+    pv.leaving = true;
+    $('#prev').close();
+    connectWatch({ forId: t.person ? t.person.id : undefined, deviceFirst: true, quick: false, nameFilter: t.filter || undefined, kind: t.person ? 'watch' : 'bracelet' });
+  }
+
+  /** Connect the chosen ones through the devices the browser keeps, one after another. */
+  async function connectKnown(targets) {
     if (!targets.length) return;
     if (connecting) { flash('מתבצע חיבור. מסיימים קודם את הבחירה בחלון של הדפדפן', 'wait', 5000); return; }
     connecting = true;
-    const btns = [$('#btnReconnect'), $('#btnReconnect2')];
-    btns.forEach(b => { b.disabled = true; });
     let ok = 0;
-    const missed = [];
     try {
-      for (let i = 0; i < targets.length; i++) {
-        const t = targets[i];
-        flash('מחבר ' + t.label + ' (' + (i + 1) + ' מתוך ' + targets.length + ')', 'wait', 0);
+      for (const t of targets) {
+        pv.status.set(t.deviceId, 'busy'); renderPrevious();
         const known = await HR.BleSource.knownDevice(t.deviceId);
-        if (known) await connectWatchInner({ known, forId: t.person ? t.person.id : undefined, kind: t.person ? 'watch' : 'bracelet', batch: true, waitMs: 5000 });
-        if (watches.has(t.deviceId)) ok++; else missed.push(t.label);
+        if (known) await connectWatchInner({ known, forId: t.person ? t.person.id : undefined, kind: t.person ? 'watch' : 'bracelet', batch: true, waitMs: 8000 });
+        pv.checked.delete(t.deviceId);
+        if (watches.has(t.deviceId)) { ok++; pv.status.delete(t.deviceId); } else pv.status.set(t.deviceId, 'missed');
       }
-    } finally { connecting = false; btns.forEach(b => { b.disabled = false; }); }
+    } finally { connecting = false; }
     syncLive(); refillPeople(); ui.update();
-    flash(ok + ' מתוך ' + targets.length + ' חוברו' + (missed.length ? '. לא נמצאו בטווח: ' + missed.join(', ') : ''), missed.length ? 'error' : '', 12000);
-    // Bracelets come back without a wearer: ask who wears which.
-    if ([...watches.values()].some(w => kindOf(w.id) === 'bracelet' && !w.userId)) openBracelets();
+    const missed = targets.length - ok;
+    flash(ok + ' מתוך ' + targets.length + ' חוברו' + (missed ? '. ליד מי שלא ענה לוחצים "בחירה מהרשימה"' : ''), missed ? 'error' : '', 12000);
+    if (!missed) $('#prev').close(); else renderPrevious();
   }
-  $('#btnReconnect').addEventListener('click', reconnectAll);
-  $('#btnReconnect2').addEventListener('click', reconnectAll);
+
+  $('#btnReconnect').addEventListener('click', openPrevious);
+  $('#btnReconnect2').addEventListener('click', openPrevious);
+  $('#pvGo').addEventListener('click', () => connectKnown(reconnectTargets().filter(t => pv.checked.has(t.deviceId))));
+  $('#pvFind').addEventListener('input', renderPrevious);
+  $('#pvFind').addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+  $('#prev').addEventListener('click', e => { if (e.target === $('#prev')) $('#prev').close(); });
+  $('#prev').addEventListener('close', () => {
+    // Bracelets come back without a wearer: ask who wears which (unless the browser's list is about to open).
+    if (!pv.leaving && [...watches.values()].some(w => kindOf(w.id) === 'bracelet' && !w.userId)) openBracelets();
+    pv.leaving = false;
+  });
 
   /* Local bridge (tools/hr_bridge.py): reads every watch through Windows, for watches the browser
      cannot see. Only tried when the board itself runs on this computer. Each watch it finds is a
