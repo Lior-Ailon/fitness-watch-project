@@ -80,6 +80,7 @@
       <div class="tools">
         <span id="watchChip" class="watch-chip" hidden aria-live="polite"><span id="chipText"></span><button type="button" id="chipAct" hidden></button></span>
         <button type="button" id="btnReconnect" class="pill-btn solid" data-only="live" hidden title="מחבר בלחיצה אחת את השעונים שהיו מחוברים בפעם הקודמת, בלי לבחור מהרשימה"></button>
+        <button type="button" id="btnAuto" class="pill-btn auto-btn" data-only="live" aria-pressed="false" title="חיבור אוטומטי: שעון שמודלק בסביבה עולה ללוח מעצמו">אוטומטי</button>
         <button type="button" id="btnWatch" class="pill-btn solid" data-only="live">חיבור שעון</button>
         <button type="button" id="btnBracelets" class="pill-btn" data-only="live">שיוך שעונים</button>
         <button type="button" id="btnDemo" class="pill-btn">הדגמה</button>
@@ -147,6 +148,12 @@
         </button>
       </div>
     </form>
+    <div class="d-edit" data-only="live">
+      <label class="field"><span>שם המתאמן</span><input type="text" id="dNameIn" maxlength="24" dir="auto" list="dPeople" autocomplete="off"></label>
+      <datalist id="dPeople"></datalist>
+      <label class="field"><span>חדר</span><select id="dRoom"></select></label>
+      <button type="button" class="primary" id="dSave">שמירה</button>
+    </div>
     <div class="d-stats" id="dStats"></div>
     <div class="d-chart">
       <canvas id="dChart" aria-label="גרף דופק של 10 הדקות האחרונות" role="img"></canvas>
@@ -230,6 +237,7 @@
           </select>
         </label>
         <p class="hint" id="equipHint"></p>
+        <label class="check" id="bridgeWrap"><input type="checkbox" id="bridgeIn"> להשתמש בגשר המקומי (start_bridge.bat) שפועל במחשב הזה</label>
         <p class="hint">אזורי הדופק נקבעים לפי הגיל, והקלוריות לפי המשקל והמין.</p>
         <div class="roster-wrap">
           <table class="roster" id="peopleTable">
@@ -413,6 +421,10 @@
       <div><dt>אותו אייפון מופיע פעמיים ברשימה</dt><dd>שורה אחת היא השידור של האפליקציה (למשל HeartCast), ושורה "iPhone - מותאם" היא טלפון שהותאם למחשב בעבר. אפשר להסיר את ההתאמה בהגדרות ה-Bluetooth של המחשב. מכשיר שכבר מחובר ללוח לא יחובר פעם שנייה. מכשירים עם מספר בשם (כמו H1_91333) גם יוסתרו מהרשימה אחרי שחוברו; טלפונים עם אותו שם אפליקציה אי אפשר להסתיר בלי להסתיר גם את האחרים.</dd></div>
       <div><dt>רשימת המכשירים לא נפתחת</dt><dd>אם היא לא נפתחת אחרי כמה ניסיונות, מכבים ומדליקים Bluetooth במחשב, או סוגרים לשוניות אחרות שמחוברות ל-Bluetooth. אם לא עוזר, מרעננים את הדף.</dd></div>
     </dl>
+    <h3>חיבור אוטומטי</h3>
+    <p class="hint">כשהכפתור "אוטומטי: פעיל", שעון שמודלק בסביבה עולה ללוח מעצמו, עם השם מהפעם הקודמת. שעון חדש מופיע בשם "שעון 7", ולוחצים על הכרטיס שלו כדי לרשום שם או לבחור חדר. יש שתי דרכים:</p>
+    <p class="hint"><b>הגשר המקומי (מומלץ):</b> מפעילים במחשב של הסטודיו את start_server.bat ואת start_bridge.bat, ופותחים את הלוח בכתובת http://localhost:5173. כך מזוהה כל שעון שמשדר, גם אם לא חובר מעולם.</p>
+    <p class="hint"><b>דרך הדפדפן בלבד:</b> רק שעונים שנבחרו פעם אחת מהרשימה של Chrome, כשהדגל chrome://flags/#enable-web-bluetooth-new-permissions-backend מופעל. שעון חדש לגמרי צריך בחירה ידנית בפעם הראשונה: הדפדפן לא מרשה לאתר לגלות מכשירים לבד.</p>
     <h3>יומן תקלות</h3>
     <p class="hint">ניתוקים, חיבורים שנכשלו, שגיאות וקריסות נרשמים כאן, במחשב הזה בלבד. אם משהו לא עובד, לוחצים "העתקת היומן" ושולחים.</p>
     <pre id="logText" class="log-text"></pre>

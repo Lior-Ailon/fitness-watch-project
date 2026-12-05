@@ -163,6 +163,7 @@ async def handle(reader, writer):
         body = json.dumps(render(path)).encode()
     writer.write(b"HTTP/1.1 " + status + b"\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\n"
                  b"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                 b"Access-Control-Allow-Private-Network: true\r\n"   # lets the published board reach the bridge
                  b"Cache-Control: no-store\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
     try:
         await writer.drain()

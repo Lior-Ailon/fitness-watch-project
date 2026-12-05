@@ -731,6 +731,13 @@ dialog.hist#bracelets { width: min(56rem, 94vw); }
 .log-text { max-height: 12rem; overflow: auto; margin: 0 0 .6rem; padding: .7rem .9rem; font: .85rem/1.5 var(--font); white-space: pre-wrap; color: var(--ink-dim); background: var(--bg); border: 1px solid var(--line); border-radius: .8rem; }
 #help .mini-btn { margin-block-end: 1.2rem; }
 
+/* automatic connection */
+.auto-btn[aria-pressed="true"] { color: var(--z3); border-color: rgb(39 214 128 / .55); background: rgb(39 214 128 / .12); }
+.check { display: flex; align-items: center; gap: .6rem; margin-block-end: .6rem; font-weight: 600; cursor: pointer; }
+.check input { width: 1.15rem; height: 1.15rem; accent-color: var(--paper); }
+.d-edit { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto; align-items: end; gap: .8rem; margin-block-end: 1.1rem; }
+.d-edit input, .d-edit select { width: 100%; }
+
 /* watches from before: who arrived today */
 .pv-find { padding: .55rem .8rem; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong); border-radius: .8rem; }
 .pv-find:focus { outline: none; border-color: var(--accent, #8f9bff); box-shadow: 0 0 0 .2rem rgb(143 155 255 / .25); }
@@ -1017,6 +1024,7 @@ dialog::backdrop { background: rgb(3 5 14 / .82); backdrop-filter: none; }
   .d-stats { grid-template-columns: repeat(2, 1fr); }
   .s-row, .as-new { grid-template-columns: 1fr; }
   .br-row { grid-template-columns: 1fr; }
+  .d-edit { grid-template-columns: 1fr; }
   .ci-body { grid-template-columns: 1fr; overflow: auto; }
   .ci-dev { grid-template-columns: 3.4rem minmax(0, 1fr) 2rem 3.6rem; }
   .ci-act { grid-column: 1 / -1; }

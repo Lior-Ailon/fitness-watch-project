@@ -56,7 +56,11 @@
   const watchOf = userId => { for (const w of watches.values()) if (w.userId === userId) return w; return null; };
   ui.watchState = id => (mode === 'demo' ? 'demo' : (watchOf(id) || { state: 'none' }).state);
 
-  function persist() { store.save({ roster, people, speed, layout, mode, equip, bracelets, kinds, rooms, roomId }); }
+  // Automatic connection of watches (on unless switched off), and the local bridge on a board that is not served from this computer.
+  let auto = saved.auto !== false;
+  let bridgeOpt = !!saved.bridgeOpt || params.get('bridge') === '1';
+  const useBridge = () => isLocal || bridgeOpt;
+  function persist() { store.save({ roster, people, speed, layout, mode, equip, bracelets, kinds, rooms, roomId, auto, bridgeOpt }); }
 
   /* ---------- rooms: which room is this workout in ---------- */
   ui.roomName = () => (mode === 'live' ? roomName() : '');
@@ -314,7 +318,7 @@
       if (liveRunning && !session.ended) session.elapsed += d;
       ui.update();
     }, 1000);
-    if (!keepWearers && [...watches.values()].some(w => kindOf(w.id) === 'bracelet')) openBracelets();
+    if (!auto && !keepWearers && [...watches.values()].some(w => kindOf(w.id) === 'bracelet')) openBracelets();
   }
 
   /** Throw the running workout away and start from zero: same trainees, same watches, nothing saved.
@@ -346,6 +350,7 @@
     const saved = await saveSession();                 // keep the workout that is about to be replaced
     if (saved === 'failed' && !confirm('האימון הנוכחי לא נשמר בשרת. להמשיך בכל זאת? הנתונים שלו יאבדו.')) return;
     for (const id of [...watches.keys()]) dropWatch(id);
+    autoState.ignore.clear(); autoState.retryAt.clear(); autoState.asked.clear();   // a new workout: everyone who is here may join again
     setSaveNote('');
     startLive();
     refillPeople(); restChip();
@@ -356,7 +361,7 @@
   let pendingCheckin = false;
   $('#rooms').addEventListener('close', () => {
     const go = pendingCheckin; pendingCheckin = false;
-    if (go) openCheckin(null, true);                   // only when the bridge is running
+    if (go && !auto) openCheckin(null, true);          // only when the bridge is running; with automatic connection they join by themselves
   });
   $('#btnNewLive').addEventListener('click', () => newWorkout(true));
 
@@ -572,7 +577,7 @@
         person.deviceRaw = (src.device && src.device.name) || '';
       } else {                                              // a bracelet is not: only who wore it last, for the "again" button
         if (person.deviceId === devId) { delete person.deviceId; delete person.deviceName; delete person.deviceRaw; }
-        if (reg) reg.lastUserId = person.id;
+        if (reg && !person.guestOf) reg.lastUserId = person.id;
       }
     }
     watches.set(devId, { id: devId, src, userId: person ? person.id : null, name, state: 'on' });
@@ -590,7 +595,7 @@
       "choosing a watch" mark, so it is clear whose watch is being picked from the browser's list. */
   async function connectWatchCore(opt) {
     // With the local bridge running, all the waiting watches are on one screen. opt.web = the browser's own list.
-    if (isLocal && !opt.web && await bridgeList()) { openCheckin(opt.forId); return; }
+    if (useBridge() && !opt.web && await bridgeList()) { openCheckin(opt.forId); return; }
     if (!opt.forId && !opt.deviceFirst && !studio()) {
       await refreshKnown();
       const free = people.filter(p => !watchOf(p.id));
@@ -928,9 +933,176 @@
   $('#prev').addEventListener('close', () => {
     clearInterval(pv.timer); releaseProbes();
     // Bracelets come back without a wearer: ask who wears which (unless the browser's list is about to open).
-    if (!pv.leaving && [...watches.values()].some(w => kindOf(w.id) === 'bracelet' && !w.userId)) openBracelets();
+    if (!auto && !pv.leaving && [...watches.values()].some(w => kindOf(w.id) === 'bracelet' && !w.userId)) openBracelets();
     pv.leaving = false;
   });
+
+  /* ---------- automatic connection ----------
+     As soon as a watch that the computer can reach is switched on, it goes onto the board by itself, under
+     the name it had last time. A new one appears as "שעון N" until someone writes the name (press its tile).
+     Through the local bridge this covers every watch that broadcasts. In the browser alone it covers the
+     devices Chrome keeps: chosen once from its list, with the flag that lets it keep them. */
+  const autoState = { busy: false, ignore: new Set(), retryAt: new Map(), fails: new Map(), asked: new Map(), source: '' };
+
+  const autoName = (id, kind) => {
+    const label = labelOf(id);
+    return /^\d+$/.test(label) ? (kind === 'bracelet' ? 'צמיד ' : 'שעון ') + label : label;
+  };
+
+  /** Who a device that just connected goes to: the owner of a personal watch, or else a stand-in named by the
+      device's number (a new watch keeps it as its owner; a bracelet is named again at every workout). */
+  function autoOwner(id, deviceName, kind) {
+    if (kind === 'watch') { const o = ownerOfDevice(id); if (o && !watchOf(o.id)) return o; }
+    ensureBracelet(id, deviceName);
+    let p = people.find(x => x.guestOf === id && !watchOf(x.id));
+    if (!p) { p = newPerson({ name: autoName(id, kind), guestOf: id }); people.push(p); }
+    return p;
+  }
+
+  async function autoAttach(id, src, rawName) {
+    const kind = kindOf(id);                               // before the device gets its number
+    let name = rawName;
+    if ([...watches.values()].some(w => w.id !== id && w.name === name)) name += ' · ' + HR.BleSource.shortId(id);
+    const p = autoOwner(id, name, kind);
+    const ok = await attach(id, src, name, p.id, true, kind);
+    if (ok) { HR.log(name + ': חובר אוטומטית אל ' + p.name); flash(p.name + ' מחובר', '', 5000); }
+    return ok;
+  }
+
+  /** Through the bridge: connect every watch it sees (three at a time) and put the connected ones on the board. */
+  async function autoBridge(list) {
+    let pending = 0;
+    for (const d of list) {
+      const id = bridgeId(d);
+      if (watches.has(id) || autoState.ignore.has(id)) { autoState.asked.delete(id); continue; }
+      if (d.connected) {
+        autoState.asked.delete(id);
+        const src = { disconnect() { if (!d.legacy) bridgeCommand('disconnect', d.id); } };
+        await autoAttach(id, src, d.name || 'שעון דרך הגשר');
+        startBridgePolling();
+      } else if (autoState.asked.has(id)) {
+        if (Date.now() - autoState.asked.get(id) < 25000) pending++;
+        else { bridgeCommand('disconnect', d.id); autoState.asked.delete(id); autoState.retryAt.set(id, Date.now() + 30000); }
+      }
+    }
+    for (const d of list) {
+      if (pending >= 3) break;
+      const id = bridgeId(d);
+      if (d.legacy || d.connected || watches.has(id) || autoState.ignore.has(id) || autoState.asked.has(id) || (autoState.retryAt.get(id) || 0) > Date.now()) continue;
+      if (await bridgeCommand('connect', d.id)) { autoState.asked.set(id, Date.now()); pending++; }
+    }
+  }
+
+  /** In the browser: try one of the devices Chrome keeps at each turn; one that does not answer is left for a while. */
+  async function autoBrowser() {
+    if (!HR.BleSource.canReconnect) return;
+    let list;
+    try { list = await navigator.bluetooth.getDevices(); } catch (e) { return; }
+    const now = Date.now();
+    const dev = list.filter(d => !watches.has(d.id) && !autoState.ignore.has(d.id) && (autoState.retryAt.get(d.id) || 0) <= now)
+      .sort((a, b) => (autoState.fails.get(a.id) || 0) - (autoState.fails.get(b.id) || 0))[0];
+    if (!dev) return;
+    const src = new HR.BleSource(() => {}, state => { if (state === 'reconnecting') src.disconnect(); });
+    try { await src.connectTo(dev, 6000, x => watches.has(x)); }
+    catch (e) {
+      const n = (autoState.fails.get(dev.id) || 0) + 1;
+      autoState.fails.set(dev.id, n);
+      autoState.retryAt.set(dev.id, Date.now() + Math.min(45000, 7000 * n));
+      return;
+    }
+    if (!auto || mode !== 'live' || session.ended || watches.has(dev.id)) { src.disconnect(); return; }
+    autoState.fails.delete(dev.id);
+    src.onBpm = (bpm, dt) => onBpm(dev.id, bpm, dt);
+    src.onState = (state, info) => linkState(dev.id, src, state, info);
+    await autoAttach(dev.id, src, src.name);
+  }
+
+  function renderAuto() {
+    const b = $('#btnAuto'), can = autoState.source !== '' || HR.BleSource.canReconnect;
+    b.textContent = !auto ? 'אוטומטי: כבוי' : can ? 'אוטומטי: פעיל' : 'אוטומטי: לא זמין';
+    b.setAttribute('aria-pressed', String(auto && can));
+  }
+
+  async function autoTick() {
+    if (!auto || mode !== 'live' || session.ended || connecting || autoState.busy) return;
+    if (document.querySelector('#assign[open], #confirmHr[open], #checkin[open], #prev[open], #bracelets[open]')) return;   // someone is choosing by hand
+    autoState.busy = true;
+    try {
+      const list = useBridge() ? await bridgeList() : null;
+      autoState.source = list ? 'bridge' : HR.BleSource.canReconnect ? 'browser' : '';
+      renderAuto();
+      // Bracelets released by a new workout stay on the board under their number until someone writes who wears them.
+      let renamed = false;
+      for (const w of watches.values()) if (!w.userId) { w.userId = autoOwner(w.id, w.name, kindOf(w.id)).id; renamed = true; }
+      if (renamed) { persist(); syncLive(); refillPeople(); }
+      if (list) await autoBridge(list); else await autoBrowser();
+    } catch (e) { HR.log('חיבור אוטומטי: ' + ((e && e.message) || e)); }
+    finally { autoState.busy = false; }
+  }
+  setInterval(autoTick, 3000);
+
+  $('#btnAuto').addEventListener('click', () => {
+    if (auto && autoState.source === '' && !HR.BleSource.canReconnect) {
+      showHelp();
+      flash('חיבור אוטומטי דורש את הגשר המקומי, או ש-Chrome ישמור מכשירים (הסבר בעזרה)', 'error', 10000);
+      return;
+    }
+    auto = !auto;
+    if (auto) { autoState.ignore.clear(); autoState.retryAt.clear(); }
+    persist(); renderAuto(); autoTick();
+  });
+
+  /* ---------- the tile's window: who is it, and in which room ---------- */
+  ui.onDetail = id => {
+    const p = people.find(x => x.id === id);
+    if (!p) return;
+    $('#dNameIn').value = p.guestOf ? '' : p.name;
+    $('#dNameIn').placeholder = p.name;
+    const names = $('#dPeople'); names.innerHTML = '';
+    for (const x of people) if (x.id !== id && !x.guestOf && !watchOf(x.id)) { const o = document.createElement('option'); o.value = x.name; names.appendChild(o); }
+    const sel = $('#dRoom'); sel.innerHTML = '';
+    const add = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); };
+    if (!roomName()) add('', 'בוחרים חדר');
+    for (const r of rooms) add(r.id, r.name);
+    sel.value = roomId || '';
+  };
+
+  /** A new name for the trainee on this tile; the name of an existing trainee moves the watch (and what was
+      measured) to her. The watch keeps its identification either way. */
+  function renameTrainee(fromId, name) {
+    const from = people.find(p => p.id === fromId);
+    if (!from || (!from.guestOf && from.name === name)) return;
+    const w = watchOf(fromId);
+    const target = people.find(p => p.id !== fromId && !p.guestOf && p.name.trim() === name);
+    if (!target) {
+      from.name = name; delete from.guestOf;
+      session.updateProfile(from.id, from);
+      if (w && kindOf(w.id) === 'bracelet' && braceletOf(w.id)) braceletOf(w.id).lastUserId = from.id;
+    } else {
+      if (watchOf(target.id)) { flash(target.name + ' כבר מחובר לשעון אחר', 'error', 6000); return; }
+      if (w) {
+        w.userId = target.id;
+        if (kindOf(w.id) === 'watch') {
+          target.deviceId = w.id; target.deviceName = w.name; target.deviceRaw = (w.src.device && w.src.device.name) || '';
+          if (from.deviceId === w.id) { delete from.deviceId; delete from.deviceName; delete from.deviceRaw; }
+        } else if (braceletOf(w.id)) braceletOf(w.id).lastUserId = target.id;
+      }
+      const u = session.byId(fromId);
+      if (u) { if (session.byId(target.id)) session.removeUser(fromId); else { u.id = target.id; session.updateProfile(target.id, target); } }
+      if (from.guestOf) people = people.filter(p => p !== from);
+    }
+    persist(); syncLive(); refillPeople(); ui.update();
+    flash('השם עודכן: ' + name, '', 4000);
+  }
+
+  $('#dSave').addEventListener('click', () => {
+    const id = ui.openId, name = $('#dNameIn').value.trim(), room = $('#dRoom').value;
+    if (room && room !== roomId) { roomId = room; if (sessionKey) unsaved = true; persist(); renderRoomChip(); }
+    $('#detail').close();
+    if (id && name) renameTrainee(id, name);
+  });
+  $('#dNameIn').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('#dSave').click(); } });
+  $('#bridgeIn').addEventListener('change', e => { bridgeOpt = e.target.checked; persist(); autoTick(); });
 
   /* Local bridge (tools/hr_bridge.py): reads every watch through Windows, for watches the browser
      cannot see. Only tried when the board itself runs on this computer. Each watch it finds is a
@@ -1104,7 +1276,7 @@
     if (owner) {
       const o = document.createElement('span'); o.className = 'ci-owner'; o.textContent = owner.name;
       const x = document.createElement('button'); x.type = 'button'; x.className = 'mini-btn'; x.textContent = 'ביטול';
-      x.addEventListener('click', () => { dropWatch(id); syncLive(); refillPeople(); ui.update(); ci.pSig = ''; ciRender(); });
+      x.addEventListener('click', () => { autoState.ignore.add(id); dropWatch(id); syncLive(); refillPeople(); ui.update(); ci.pSig = ''; ciRender(); });
       r.act.append(o, x);
     } else if (busy) {
       const s = document.createElement('span'); s.className = 'ci-busy'; s.textContent = 'מתחבר…'; r.act.appendChild(s);
@@ -1207,7 +1379,7 @@
 
   function showHelp() {
     fillLog();
-    $('#helpUnsupported').hidden = HR.BleSource.supported || isLocal;
+    $('#helpUnsupported').hidden = HR.BleSource.supported || useBridge();
     $('#help').showModal();
   }
 
@@ -1355,7 +1527,7 @@
   $('#brConnect').addEventListener('click', () => { captureBracelets(); connectWatch(); });
   // "Assign watches": the check-in screen when the bridge is running, otherwise the bracelets list (studio).
   $('#btnBracelets').addEventListener('click', async () => {
-    const list = isLocal ? await bridgeList() : null;
+    const list = useBridge() ? await bridgeList() : null;
     if (list) openCheckin(); else openBracelets();
   });
   $('#bracelets').addEventListener('click', e => { if (e.target === $('#bracelets')) $('#bracelets').close(); });
@@ -1373,11 +1545,11 @@
   ui.onPeople = async (act, id) => {
     if ($('#settings').open) applyPeopleEdits();          // keep what was typed before the table is rebuilt
     if (act === 'watch') await connectWatch({ forId: id });
-    else if (act === 'unwatch') { const w = watchOf(id); if (w) { dropWatch(w.id); flash(w.name + ' נותק', '', 4000); syncLive(); } }
+    else if (act === 'unwatch') { const w = watchOf(id); if (w) { autoState.ignore.add(w.id); dropWatch(w.id); flash(w.name + ' נותק', '', 4000); syncLive(); } }
     else if (act === 'remove') {
       const p = people.find(x => x.id === id);
       if (!p || !confirm('להסיר את ' + p.name + ' מהלוח?')) return;
-      const w = watchOf(id); if (w) dropWatch(w.id);
+      const w = watchOf(id); if (w) { autoState.ignore.add(w.id); dropWatch(w.id); }
       people = people.filter(x => x.id !== id);
       persist(); syncLive();
     }
@@ -1437,6 +1609,9 @@
   applyEquip();
   fillSettings();
   renderRoomChip();
+  renderAuto();
+  $('#bridgeWrap').hidden = isLocal;
+  $('#bridgeIn').checked = bridgeOpt;
   const snapshot = readSnapshot();                    // read before the board starts fresh
   setMode(mode);
   if (mode === 'live' && snapshot) {

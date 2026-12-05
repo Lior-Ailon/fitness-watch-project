@@ -207,6 +207,7 @@
     openDetail(id) {
       this.openId = id;
       $('#detail').showModal();
+      if (this.onDetail) this.onDetail(id);              // name and room fields, filled once per opening
       this.renderDetail();
     }
 
