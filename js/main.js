@@ -617,8 +617,9 @@
     if (!w || mode !== 'live') return;
     w.state = 'on';
     if (!w.userId) return;                              // a studio bracelet nobody wears yet
-    if (w.waiting) {                                    // kept connected between workouts: the first reading is its arrival
-      if (!(bpm > 0) || !openForArrivals() || $('#rooms').open || !joinParked(w)) return;
+    if (w.waiting) {                                    // kept connected between workouts
+      // A permanent watch joins by itself with its first reading. Any other waits in the list of watches, to be added with a click.
+      if (!isPermanent(w.id) || !(bpm > 0) || !openForArrivals() || $('#rooms').open || !joinParked(w)) return;
     }
     const b = seatOf(w.userId);
     if (!b) return;                                     // her workout has ended

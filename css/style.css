@@ -350,10 +350,11 @@ body[data-mode="demo"] .live-dot { background: var(--z4); animation: none; }
 .r-pts { font-size: 2rem; font-weight: 700; text-align: end; }
 
 /* ---------- footer: legend + tools ---------- */
-.foot { display: flex; align-items: stretch; gap: 1rem; }
+/* Too many buttons for one line: the zone legend takes its own row above them instead of the two running into each other. */
+.foot { display: flex; flex-wrap: wrap; align-items: stretch; gap: .8rem 1rem; }
 .legend {
   container-type: inline-size;
-  flex: 1;
+  flex: 1 1 30rem;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -381,7 +382,7 @@ body[data-mode="demo"] .live-dot { background: var(--z4); animation: none; }
 @container (max-width: 62rem) { .lg-name { display: none; } }
 @container (max-width: 40rem) { .lg-range { display: none; } .legend { gap: .4rem; } }
 
-.tools { display: flex; align-items: center; gap: .5rem; transition: opacity .4s; direction: rtl; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; max-width: 100%; transition: opacity .4s; direction: rtl; }
 .icon-btn {
   display: grid; place-items: center;
   width: 2.9rem; height: 2.9rem;
