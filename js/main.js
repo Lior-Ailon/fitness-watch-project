@@ -40,6 +40,9 @@
       (the studio's, the wearer is chosen again each time). A device that was never told defaults to the
       setting "type of bracelets". */
   let kinds = saved.kinds && typeof saved.kinds === 'object' ? { ...saved.kinds } : {};
+  /** A name the studio gave to a watch (by its Bluetooth id), shown in place of the name it broadcasts, e.g. "H1_91333". */
+  let watchNames = saved.watchNames && typeof saved.watchNames === 'object' ? { ...saved.watchNames } : {};
+  const shownName = (id, raw) => watchNames[id] || raw;
   // 'live' = real watches only. 'demo' = the simulated class, kept as a showcase.
   const devDemo = params.get('n') || params.get('speed') || params.get('summary');
   let mode = params.get('mode') || (devDemo ? 'demo' : saved.mode) || 'live';
@@ -63,7 +66,7 @@
   let auto = saved.auto !== false;
   let bridgeOpt = !!saved.bridgeOpt || params.get('bridge') === '1';
   const useBridge = () => isLocal || bridgeOpt;
-  function persist() { store.save({ roster, people, speed, layout, mode, equip, bracelets, kinds, rooms, roomId, showAll, auto, bridgeOpt }); }
+  function persist() { store.save({ roster, people, speed, layout, mode, equip, bracelets, kinds, watchNames, rooms, roomId, showAll, auto, bridgeOpt }); }
 
   /* ---------- one workout per room ----------
      Several rooms can be training at once on one computer. Every room has a workout of its own: its clock,
@@ -307,7 +310,7 @@
     if (mode !== 'live') return '';
     const w = watchOf(userId), seat = showAll ? seatOf(userId) : null;
     const number = w && (kindOf(w.id) === 'bracelet' || w.id.startsWith('bridge:')) ? labelOf(w.id) : '';
-    const device = !w ? '' : number ? showLabel(number) : w.name;
+    const device = !w ? '' : watchNames[w.id] || (number ? showLabel(number) : w.name);   // a name the studio gave comes first
     return [seat && nameOfRoom(seat.room), device].filter(Boolean).join(' · ');
   };
 
@@ -462,6 +465,11 @@
   }
   setInterval(takeSnapshot, 5000);
   window.addEventListener('pagehide', takeSnapshot);
+  // Closing or reloading the page lets go of every watch it holds. A watch that stays held stops broadcasting, and
+  // then no list shows it, even though the computer says it is connected. (The bridge keeps its own watches.)
+  window.addEventListener('pagehide', () => {
+    for (const w of [...watches.values()]) if (!w.id.startsWith('bridge:')) { try { w.src.disconnect(); } catch (e) { /* already gone */ } }
+  });
 
   /* Real board: a room's clock starts with the first heartbeat that arrives in it. The clocks follow the real
      time between ticks, so they stay right even when the browser slows a background tab down. */
@@ -762,7 +770,7 @@
     refillPeople(); renderRoomChip();
     if (quiet) return true;                                // several at once: one summary at the end
     if (!person && kind === 'bracelet') { flash(tag + ' מחובר. בוחרים מי עונד אותו או רושמים שם', '', 8000); openBracelets(); }
-    else if (person) flash((tag || name) + ' מחובר, משויך אל ' + person.name + roomNote(person.id));
+    else if (person) flash((tag || shownName(devId, name)) + ' מחובר, משויך אל ' + person.name + roomNote(person.id));
     return true;
   }
 
@@ -876,7 +884,7 @@
         return;
       }
       if (opt.nameFilter && e && e.name === 'NotFoundError') {
-        flash('"' + opt.nameFilter + '" לא נמצא. מדליקים את השעון ומקרבים, או בוחרים מכל המכשירים', 'error', 15000,
+        flash('"' + opt.nameFilter + '" לא נמצא. שעון שמחובר למכשיר אחר, או ל-Bluetooth של Windows, לא משדר ולכן לא מופיע: מנתקים אותו שם, מדליקים ומקרבים. אפשר גם לבחור מכל המכשירים', 'error', 20000,
           { label: 'כל המכשירים', run: () => connectWatch({ ...opt, nameFilter: null, quick: false, all: true }) });
         return;
       }
@@ -935,9 +943,9 @@
   function reconnectTargets() {
     if (mode !== 'live' || !HR.BleSource.supported) return [];
     const own = people.filter(p => rememberedId(p) && kindOf(rememberedId(p)) !== 'bracelet' && !watchOf(p.id) && !watches.has(rememberedId(p)))
-      .map(p => ({ deviceId: rememberedId(p), label: p.name, device: p.deviceName || 'שעון', filter: rememberedName(p), person: p }));
+      .map(p => ({ deviceId: rememberedId(p), label: p.name, device: shownName(rememberedId(p), p.deviceName || 'שעון'), filter: rememberedName(p), person: p }));
     const studios = bracelets.filter(b => !String(b.id).startsWith('bridge:') && kindOf(b.id) === 'bracelet' && !watches.has(b.id))
-      .map(b => ({ deviceId: b.id, label: showLabel(b.label), device: b.deviceName || 'צמיד', filter: /\d{3,}/.test(b.deviceName || '') ? b.deviceName : null, person: null }));
+      .map(b => ({ deviceId: b.id, label: showLabel(b.label), device: shownName(b.id, b.deviceName || 'צמיד'), filter: /\d{3,}/.test(b.deviceName || '') ? b.deviceName : null, person: null }));
     return [...own, ...studios];
   }
 
@@ -1057,7 +1065,14 @@
       btn.type = 'button'; btn.className = 'mini-btn'; btn.disabled = state === 'busy' || connecting;
       btn.textContent = direct ? 'חיבור' : 'בחירה מהרשימה';
       btn.addEventListener('click', () => (direct ? connectKnown([t]) : pickFromList(t)));
-      row.append(label, btn);
+      const ren = document.createElement('button');
+      ren.type = 'button'; ren.className = 'mini-btn'; ren.textContent = 'שינוי שם'; ren.title = 'שם משלכם לשעון, במקום השם שהוא משדר';
+      ren.addEventListener('click', () => {
+        const v = prompt('איך לקרוא לשעון הזה? (ריק: חוזרים לשם שהשעון משדר)', watchNames[t.deviceId] || '');
+        if (v !== null) setWatchName(t.deviceId, v);
+      });
+      const acts = document.createElement('div'); acts.className = 'pv-acts'; acts.append(btn, ren);
+      row.append(label, acts);
       list.appendChild(row);
     }
     $('#pvNote').hidden = !all.some(t => !knownIds.has(t.deviceId));
@@ -1235,6 +1250,14 @@
     persist(); renderAuto(); autoTick();
   });
 
+  /** Give a watch a name of the studio's own (empty = back to the name it broadcasts). */
+  function setWatchName(id, name) {
+    name = String(name || '').trim().slice(0, 24);
+    if (name) watchNames[id] = name; else delete watchNames[id];
+    persist(); refillPeople(); ui.update();
+    if ($('#prev').open) renderPrevious();
+  }
+
   /* ---------- the tile's window: who is it, and in which room ---------- */
   ui.onDetail = id => {
     const p = people.find(x => x.id === id);
@@ -1242,6 +1265,10 @@
     $('#dNameIn').value = p.guestOf ? '' : p.name;
     $('#dNameIn').placeholder = p.name;
     $('#dAge').value = p.age; $('#dWeight').value = p.weight; $('#dSex').value = p.sex === 'm' ? 'm' : 'f';
+    const wt = watchOf(id);
+    $('#dWatchWrap').hidden = !wt;
+    $('#dWatchName').value = wt ? shownName(wt.id, wt.name) : '';
+    $('#dWatchName').placeholder = wt ? wt.name : '';
     const names = $('#dPeople'); names.innerHTML = '';
     for (const x of people) if (x.id !== id && !x.guestOf && !watchOf(x.id)) { const o = document.createElement('option'); o.value = x.name; names.appendChild(o); }
     const sel = $('#dRoom'); sel.innerHTML = '';
@@ -1288,6 +1315,11 @@
     const id = ui.openId, name = $('#dNameIn').value.trim(), room = $('#dRoom').value;
     $('#detail').close();
     if (!id) return;
+    const wt = watchOf(id);                             // the name of the watch, before the trainee may change
+    if (wt) {
+      const v = $('#dWatchName').value.trim();
+      if (v !== shownName(wt.id, wt.name)) setWatchName(wt.id, v === wt.name ? '' : v);
+    }
     // Age, weight and sex decide the zones and the calories.
     const own = people.find(x => x.id === id);
     if (own) {
@@ -1597,9 +1629,10 @@
   function refillPeople() {
     renderReconnect();
     syncAwake();
-    ui.fillPeople(people, id => {
+    const shown = people.map(p => (p.deviceId ? { ...p, deviceName: shownName(p.deviceId, p.deviceName) } : p));
+    ui.fillPeople(shown, id => {
       const w = watchOf(id);
-      return w && { name: kindOf(w.id) === 'bracelet' ? labelOf(w.id) + ' · ' + w.name : w.name, state: w.state };
+      return w && { name: kindOf(w.id) === 'bracelet' ? labelOf(w.id) + ' · ' + shownName(w.id, w.name) : shownName(w.id, w.name), state: w.state };
     }, studio());
   }
 
