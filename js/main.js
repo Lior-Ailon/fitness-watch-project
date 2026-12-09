@@ -47,6 +47,11 @@
       watch's own name) cannot be changed until it is unlocked. For a private watch that must stay as it is. */
   let locks = saved.locks && typeof saved.locks === 'object' ? { ...saved.locks } : {};
   const isLocked = id => !!(id && locks[id]);
+  /** Permanent watches, by device id: they join the running workout by themselves as soon as they are in reach, even
+      with automatic connection switched off, and need neither a connection nor a "who is this" step each time. */
+  let permanents = saved.permanents && typeof saved.permanents === 'object' ? { ...saved.permanents } : {};
+  const isPermanent = id => !!(id && permanents[id]);
+  const hasPermanent = () => Object.keys(permanents).length > 0;
   // 'live' = real watches only. 'demo' = the simulated class, kept as a showcase.
   const devDemo = params.get('n') || params.get('speed') || params.get('summary');
   let mode = params.get('mode') || (devDemo ? 'demo' : saved.mode) || 'live';
@@ -70,7 +75,7 @@
   let auto = saved.auto !== false;
   let bridgeOpt = !!saved.bridgeOpt || params.get('bridge') === '1';
   const useBridge = () => isLocal || bridgeOpt;
-  function persist() { store.save({ roster, people, speed, layout, mode, equip, bracelets, kinds, watchNames, locks, rooms, roomId, showAll, auto, bridgeOpt }); }
+  function persist() { store.save({ roster, people, speed, layout, mode, equip, bracelets, kinds, watchNames, locks, permanents, rooms, roomId, showAll, auto, bridgeOpt }); }
 
   /* ---------- one workout per room ----------
      Several rooms can be training at once on one computer. Every room has a workout of its own: its clock,
@@ -315,7 +320,7 @@
     if (mode !== 'live') return '';
     const w = watchOf(userId), seat = showAll ? seatOf(userId) : null;
     const number = w && (kindOf(w.id) === 'bracelet' || w.id.startsWith('bridge:')) ? labelOf(w.id) : '';
-    const device = !w ? '' : (isLocked(w.id) ? '🔒 ' : '') + (watchNames[w.id] || (number ? showLabel(number) : w.name));   // a name the studio gave comes first
+    const device = !w ? '' : (isLocked(w.id) ? '🔒 ' : '') + (isPermanent(w.id) ? '⭐ ' : '') + (watchNames[w.id] || (number ? showLabel(number) : w.name));   // a name the studio gave comes first
     return [seat && nameOfRoom(seat.room), device].filter(Boolean).join(' · ');
   };
 
@@ -566,6 +571,12 @@
     ui.showSummary();
     setSaveNote(b.unsaved ? 'שומר בהיסטוריה…' : '', '');
     saveBoard(b).then(() => { if (session === b.session && b.session.ended) noteSaved(b); });
+    // Let go of this workout's watches now. A watch that has been released needs some seconds to broadcast again;
+    // by the time the next workout starts it can be found at once, instead of "not found" for the first half minute.
+    for (const w of [...watches.values()]) {
+      if (w.userId && b.session.byId(w.userId) && !seatOf(w.userId)) { ignoreWatch(w); dropWatch(w.id); }
+    }
+    refillPeople();
     renderRoomChip();
   }
 
@@ -1173,8 +1184,10 @@
   /** Through the bridge: connect every watch it sees (three at a time) and put the connected ones on the board. */
   async function autoBridge(list) {
     let pending = 0;
+    const skip = id => !auto && !isPermanent(id);          // automatic connection off: only the permanent watches
     for (const d of list) {
       const id = bridgeId(d);
+      if (skip(id)) continue;
       if (watches.has(id) || autoState.ignore.has(id)) { autoState.asked.delete(id); continue; }
       if (d.connected) {
         autoState.asked.delete(id);
@@ -1189,6 +1202,7 @@
     for (const d of list) {
       if (pending >= 3) break;
       const id = bridgeId(d);
+      if (skip(id)) continue;
       if (d.legacy || d.connected || watches.has(id) || autoState.ignore.has(id) || autoState.asked.has(id) || (autoState.retryAt.get(id) || 0) > Date.now()) continue;
       if (await bridgeCommand('connect', d.id)) { autoState.asked.set(id, Date.now()); pending++; }
     }
@@ -1203,7 +1217,7 @@
     // Every attempt on a device that is not there holds the computer's radio for a few seconds, and the watches that
     // are working share it: with watches on the board the attempts are spaced out.
     if (watches.size && now - (autoState.lastTry || 0) < 15000) return;
-    const dev = list.filter(d => !watches.has(d.id) && !autoState.ignore.has(d.id) && (autoState.retryAt.get(d.id) || 0) <= now)
+    const dev = list.filter(d => (auto || isPermanent(d.id)) && !watches.has(d.id) && !autoState.ignore.has(d.id) && (autoState.retryAt.get(d.id) || 0) <= now)
       .sort((a, b) => (autoState.fails.get(a.id) || 0) - (autoState.fails.get(b.id) || 0))[0];
     if (!dev) return;
     autoState.lastTry = now;
@@ -1215,7 +1229,7 @@
       autoState.retryAt.set(dev.id, Date.now() + Math.min(watches.size ? 180000 : 45000, 7000 * n));
       return;
     }
-    if (!auto || mode !== 'live' || !openForArrivals() || watches.has(dev.id)) { src.disconnect(); return; }
+    if ((!auto && !isPermanent(dev.id)) || mode !== 'live' || !openForArrivals() || watches.has(dev.id)) { src.disconnect(); return; }
     autoState.fails.delete(dev.id);
     src.onBpm = (bpm, dt) => onBpm(dev.id, bpm, dt);
     src.onState = (state, info) => linkState(dev.id, src, state, info);
@@ -1229,8 +1243,9 @@
   }
 
   async function autoTick() {
-    if (!auto || mode !== 'live' || !openForArrivals() || connecting || autoState.busy) return;
-    if (document.querySelector('#assign[open], #confirmHr[open], #checkin[open], #prev[open], #bracelets[open], #rooms[open]')) return;   // someone is choosing by hand
+    if ((!auto && !hasPermanent()) || mode !== 'live' || !openForArrivals() || connecting || autoState.busy) return;
+    // someone is choosing by hand (the check-in list only stops the general automatic connection, not the permanent watches)
+    if (document.querySelector('#assign[open], #confirmHr[open], #prev[open], #bracelets[open], #rooms[open]' + (auto ? ', #checkin[open]' : ''))) return;
     autoState.busy = true;
     try {
       const list = useBridge() ? await bridgeList() : null;
@@ -1238,7 +1253,7 @@
       renderAuto();
       // Bracelets released by a new workout stay on the board under their number until someone writes who wears them.
       let renamed = false;
-      for (const w of watches.values()) if (!w.userId) { w.userId = autoOwner(w.id, w.name, kindOf(w.id)).id; renamed = true; }
+      if (auto) for (const w of watches.values()) if (!w.userId) { w.userId = autoOwner(w.id, w.name, kindOf(w.id)).id; renamed = true; }
       if (renamed) { persist(); syncLive(); refillPeople(); }
       if (list) await autoBridge(list); else await autoBrowser();
     } catch (e) { HR.log('חיבור אוטומטי: ' + ((e && e.message) || e)); }
@@ -1261,6 +1276,8 @@
   function applyDetailLock(id) {
     const w = watchOf(id), can = !!w && kindOf(w.id) === 'watch', on = can && isLocked(w.id);
     $('#dLock').hidden = !can;
+    $('#dPerm').hidden = !can;
+    $('#dPerm').textContent = can && isPermanent(w.id) ? '⭐ משתמש קבוע (ביטול)' : '☆ משתמש קבוע';
     $('#dLock').textContent = on ? '🔒 ביטול נעילה' : '🔓 נעילת הגדרות';
     $('#dLockNote').hidden = !on;
     for (const el of document.querySelectorAll('#detail .d-edit :is(input, select, button)')) el.disabled = on;
@@ -1270,6 +1287,14 @@
     if (!w) return;
     if (locks[w.id]) delete locks[w.id]; else locks[w.id] = true;
     persist(); applyDetailLock(id); refillPeople(); ui.update();
+  });
+
+  $('#dPerm').addEventListener('click', () => {
+    const id = ui.openId, w = id && watchOf(id);
+    if (!w) return;
+    if (permanents[w.id]) { delete permanents[w.id]; flash('השעון כבר לא קבוע', '', 4000); }
+    else { permanents[w.id] = true; flash('השעון קבוע: בכל אימון הוא יצטרף לבד ברגע שהוא בטווח', '', 6000); }
+    persist(); applyDetailLock(id); ui.update();
   });
 
   /** Give a watch a name of the studio's own (empty = back to the name it broadcasts). */
@@ -1867,7 +1892,12 @@
   });
   $('#btnBack').addEventListener('click', () => {
     session.ended = false; setSaveNote('');
-    if (mode === 'demo') { ui.showLive(); demo.start(); } else { showRoom(); takeSnapshot(); }
+    if (mode === 'demo') { ui.showLive(); demo.start(); } else {
+      // the watches were let go when the workout ended: let this room's watches join again
+      for (const [id, room] of [...autoState.ignore]) if (room === here().room) autoState.ignore.delete(id);
+      autoState.retryAt.clear();
+      showRoom(); takeSnapshot();
+    }
   });
   $('#btnNew').addEventListener('click', () => newWorkout(false));   // the workout was ended and saved already
 
