@@ -522,13 +522,13 @@
     if (mode === 'demo') { fillSettings(); $('#settings').showModal(); return; }
     if (showAll) return;
     const b = here(), inRoom = roomName() ? ' בחדר ' + roomName() : '';
-    if (ask && !b.session.ended && b.key && !confirm('להתחיל אימון חדש' + inRoom + '? האימון הנוכחי יישמר ביומן והשעונים שלו ינותקו.')) return;
+    if (ask && !b.session.ended && b.key && !confirm('להתחיל אימון חדש' + inRoom + '? האימון הנוכחי יישמר ביומן.')) return;
     const saved = await saveBoard(b);                  // keep the workout that is about to be replaced
     if (saved === 'failed' && !confirm('האימון הנוכחי לא נשמר ביומן. להמשיך בכל זאת? הנתונים שלו יאבדו.')) return;
     const others = going().some(x => x !== b);
     for (const w of [...watches.values()]) {
       const seat = w.userId ? seatOf(w.userId) : null;
-      if (!others || !w.userId || (b.session.byId(w.userId) && (!seat || seat === b))) dropWatch(w.id);
+      if (!others || !w.userId || (b.session.byId(w.userId) && (!seat || seat === b))) { if (w.userId && canPark(w)) park(w); else dropWatch(w.id); }
     }
     // a new workout: whoever was disconnected by hand here may join again
     for (const [id, room] of [...autoState.ignore]) if (!others || room === b.room) autoState.ignore.delete(id);
@@ -574,7 +574,8 @@
     // Let go of this workout's watches now. A watch that has been released needs some seconds to broadcast again;
     // by the time the next workout starts it can be found at once, instead of "not found" for the first half minute.
     for (const w of [...watches.values()]) {
-      if (w.userId && b.session.byId(w.userId) && !seatOf(w.userId)) { ignoreWatch(w); dropWatch(w.id); }
+      if (!w.userId || !b.session.byId(w.userId) || seatOf(w.userId)) continue;
+      if (canPark(w)) park(w); else { ignoreWatch(w); dropWatch(w.id); }
     }
     refillPeople();
     renderRoomChip();
@@ -598,7 +599,7 @@
     // On the board: trainees with a connected watch, and anyone who already has numbers in that workout.
     for (const p of people) {
       for (const b of boards.values()) if (b.session.byId(p.id)) b.session.updateProfile(p.id, p);
-      if (watchOf(p.id) && !isSeated(p.id)) { const room = arrivalRoom(p); if (room !== null) enroll(p, room); }
+      if (watchOf(p.id) && !watchOf(p.id).waiting && !isSeated(p.id)) { const room = arrivalRoom(p); if (room !== null) enroll(p, room); }
     }
     for (const b of boards.values()) {
       for (const u of [...b.session.users]) {
@@ -616,6 +617,9 @@
     if (!w || mode !== 'live') return;
     w.state = 'on';
     if (!w.userId) return;                              // a studio bracelet nobody wears yet
+    if (w.waiting) {                                    // kept connected between workouts: the first reading is its arrival
+      if (!(bpm > 0) || !openForArrivals() || $('#rooms').open || !joinParked(w)) return;
+    }
     const b = seatOf(w.userId);
     if (!b) return;                                     // her workout has ended
     b.running = true;
@@ -630,6 +634,23 @@
     const used = b.session.byId(w.userId);
     if (used) used.watch = watchNames[w.id] || (kindOf(w.id) === 'bracelet' ? showLabel(labelOf(w.id)) : w.name);   // which watch measured her
     ui.requestUpdate();
+  }
+
+  /** A watch that can come back with no pairing step (the bridge, or a device Chrome keeps) is let go of when a
+      workout ends. Without that, letting go would mean pairing again from the browser's list at the next workout, so a
+      trainee's own watch stays connected and waits: it joins the next workout by itself with its first heart rate. */
+  const quickBack = () => bridgeSeen || HR.BleSource.canReconnect;
+  const canPark = w => kindOf(w.id) === 'watch' && !quickBack() && !String(w.id).startsWith('bridge:');
+  function park(w) { w.waiting = true; if (w.src) w.src.idle = true; }
+  function joinParked(w) {
+    const p = people.find(x => x.id === w.userId);
+    if (!p) return false;
+    const room = arrivalRoom(p);
+    if (room === null) return false;
+    w.waiting = false; if (w.src) { w.src.idle = false; w.src.last = performance.now(); }
+    if (!seatOf(p.id)) enroll(p, room);
+    persist(); ui.build(); ui.update(); refillPeople(); renderRoomChip(); restChip();
+    return true;
   }
 
   function dropWatch(devId) {
@@ -964,7 +985,9 @@
       .map(p => ({ deviceId: rememberedId(p), label: p.name, device: shownName(rememberedId(p), p.deviceName || 'שעון'), filter: rememberedName(p), person: p }));
     const studios = bracelets.filter(b => !String(b.id).startsWith('bridge:') && kindOf(b.id) === 'bracelet' && !watches.has(b.id))
       .map(b => ({ deviceId: b.id, label: showLabel(b.label), device: shownName(b.id, b.deviceName || 'צמיד'), filter: /\d{3,}/.test(b.deviceName || '') ? b.deviceName : null, person: null }));
-    return [...own, ...studios];
+    const parked = [...watches.values()].filter(w => w.waiting && people.some(p => p.id === w.userId))
+      .map(w => { const p = people.find(x => x.id === w.userId); return { deviceId: w.id, label: p.name, device: shownName(w.id, w.name), person: p, parked: true }; });
+    return [...parked, ...own, ...studios];
   }
 
   function renderReconnect() {
@@ -998,7 +1021,7 @@
     const run = ++pv.run;
     for (const t of reconnectTargets()) {
       if (run !== pv.run || !$('#prev').open) return;
-      if (connecting || !knownIds.has(t.deviceId) || pv.probe.has(t.deviceId)) continue;
+      if (t.parked || connecting || !knownIds.has(t.deviceId) || pv.probe.has(t.deviceId)) continue;
       const rec = { state: 'checking', bpm: 0, at: 0, src: null, pending: null };
       pv.probe.set(t.deviceId, rec);
       renderPrevious();
@@ -1025,6 +1048,7 @@
 
   function deviceText(t) {
     const state = pv.status.get(t.deviceId), rec = pv.probe.get(t.deviceId);
+    if (t.parked) return t.device + ' · מחובר ומוכן';
     if (state === 'busy') return t.device + ' · מתחבר…';
     if (rec && rec.state === 'near') return t.device + ' · בסביבה' + (rec.bpm && performance.now() - rec.at < 5000 ? ' · דופק ' + rec.bpm : '');
     if (rec && rec.state === 'checking') return t.device + ' · בודק אם בסביבה…';
@@ -1066,11 +1090,11 @@
     $('#pvEmpty').hidden = shown.length > 0;
     for (const t of shown) {
       const state = pv.status.get(t.deviceId);
-      const direct = knownIds.has(t.deviceId) && state !== 'missed';      // can it be connected with no browser list?
+      const direct = t.parked || (knownIds.has(t.deviceId) && state !== 'missed');      // can it be connected with no browser list?
       const row = document.createElement('div');
       const rec = pv.probe.get(t.deviceId);
       row.className = 'pv-row'; row.dataset.state = state || ''; row.dataset.id = t.deviceId;
-      row.dataset.near = rec && rec.state === 'near' ? '1' : '';
+      row.dataset.near = t.parked || (rec && rec.state === 'near') ? '1' : '';
       const label = document.createElement('label');
       const box = document.createElement('input');
       box.type = 'checkbox'; box.checked = pv.checked.has(t.deviceId); box.disabled = !direct || state === 'busy';
@@ -1081,7 +1105,7 @@
       text.append(name, dev); label.append(box, text);
       const btn = document.createElement('button');
       btn.type = 'button'; btn.className = 'mini-btn'; btn.disabled = state === 'busy' || connecting;
-      btn.textContent = direct ? 'חיבור' : 'בחירה מהרשימה';
+      btn.textContent = t.parked ? 'הצטרפות' : direct ? 'חיבור' : 'בחירה מהרשימה';
       btn.addEventListener('click', () => (direct ? connectKnown([t]) : pickFromList(t)));
       const ren = document.createElement('button');
       ren.type = 'button'; ren.className = 'mini-btn'; ren.textContent = 'שינוי שם'; ren.title = 'שם משלכם לשעון, במקום השם שהוא משדר';
@@ -1093,7 +1117,7 @@
       row.append(label, acts);
       list.appendChild(row);
     }
-    $('#pvNote').hidden = !all.some(t => !knownIds.has(t.deviceId));
+    $('#pvNote').hidden = !all.some(t => !t.parked && !knownIds.has(t.deviceId));
     syncGo();
   }
 
@@ -1113,6 +1137,12 @@
     let ok = 0;
     try {
       for (const t of targets) {
+        if (t.parked) {                                    // already connected: it only joins the workout
+          const w = watches.get(t.deviceId);
+          if (w && w.waiting && joinParked(w)) ok++;
+          pv.checked.delete(t.deviceId);
+          continue;
+        }
         pv.status.set(t.deviceId, 'busy'); renderPrevious();
         const rec = pv.probe.get(t.deviceId);
         if (rec && rec.pending) await rec.pending;
@@ -1409,8 +1439,10 @@
     finally { clearTimeout(t); }
   }
   /** The bridge's watches, or null when it is not running. An old single-watch bridge answers with one watch. */
+  let bridgeSeen = false;
   async function bridgeList() {
     const j = await bridgeGet('/devices');
+    bridgeSeen = !!j;
     if (!j) return null;
     if (Array.isArray(j.devices)) return j.devices;
     return [{ id: 'main', name: j.name || 'שעון דרך הגשר', connected: !!j.connected, state: j.connected ? 'connected' : 'idle', bpm: j.bpm, age: j.age, rssi: null, legacy: true }];
@@ -1894,6 +1926,7 @@
     session.ended = false; setSaveNote('');
     if (mode === 'demo') { ui.showLive(); demo.start(); } else {
       // the watches were let go when the workout ended: let this room's watches join again
+      for (const w of watches.values()) if (w.waiting && w.userId && here().session.byId(w.userId)) { w.waiting = false; if (w.src) w.src.idle = false; }
       for (const [id, room] of [...autoState.ignore]) if (room === here().room) autoState.ignore.delete(id);
       autoState.retryAt.clear();
       showRoom(); takeSnapshot();

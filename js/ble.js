@@ -129,7 +129,7 @@
     _watch() {
       if (this._wd) return;
       this._wd = setInterval(() => {
-        if (this.manual || !this.device || this._retrying || !this.connected) return;
+        if (this.manual || this.idle || !this.device || this._retrying || !this.connected) return;
         if (performance.now() - this.last > 25000) {
           HR.log(this.name + ': אין נתונים כבר 25 שניות, מחבר מחדש');
           try { this.device.gatt.disconnect(); } catch (e) { /* already gone */ }
