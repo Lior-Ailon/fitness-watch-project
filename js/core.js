@@ -80,6 +80,18 @@ window.HR = window.HR || {};
 
     byId(id) { return this.users.find(u => u.id === id); }
 
+    /** The link dropped for a while: that time is counted at the last heart rate, so a short drop does not take
+        minutes off the calories, the effort points and the time in each zone. The chart is left as measured. */
+    fill(id, secs) {
+      const u = this.byId(id);
+      if (!u || !(u.hr > 0) || !(secs > 0)) return;
+      u.zoneSecs[u.zone.id] += secs;
+      u.points += (u.zone.rate * secs) / 60;
+      u.kcal += (HR.kcalPerMin(u, u.hr) * secs) / 60;
+      u.sum += u.hr * secs;
+      u.n += secs;
+    }
+
     push(id, bpm, dt = 1) {
       const u = this.byId(id);
       if (!u || !(bpm > 0)) return;

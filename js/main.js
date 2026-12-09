@@ -25,14 +25,16 @@
   // 'studio'   = the studio owns numbered bracelets, and who wears which one is chosen for each workout.
   let equip = saved.equip === 'studio' ? 'studio' : 'personal';
   /** Studio bracelets by Bluetooth device id: { id, label, deviceName }. The label sticks to the id. */
-  // Rooms of the studio. Every workout belongs to one room, chosen before it starts.
+  // Rooms of the studio. Every workout belongs to one room; several rooms can be training at the same time.
   const DEFAULT_ROOMS = [['aerobic', 'אירובי'], ['pilates', 'פילאטיס'], ['spinning', 'ספינינג'], ['crossfit', 'קרוספיט']];
   let rooms = Array.isArray(saved.rooms) && saved.rooms.length
     ? saved.rooms.filter(r => r && r.id && r.name).map(r => ({ id: String(r.id), name: String(r.name) }))
     : DEFAULT_ROOMS.map(([id, name]) => ({ id, name }));
   if (!rooms.length) rooms = DEFAULT_ROOMS.map(([id, name]) => ({ id, name }));
   let roomId = rooms.some(r => r.id === saved.roomId) ? saved.roomId : null;
-  const roomName = () => (rooms.find(r => r.id === roomId) || {}).name || '';
+  let showAll = !!saved.showAll;                          // the screen shows all the rooms together
+  const nameOfRoom = id => (rooms.find(r => r.id === id) || {}).name || '';
+  const roomName = () => nameOfRoom(roomId);
   let bracelets = Array.isArray(saved.bracelets) ? saved.bracelets.filter(b => b && b.id).map(b => ({ ...b })) : [];
   /** What each device is, by its id: 'watch' (a trainee's own, goes back to her by itself) or 'bracelet'
       (the studio's, the wearer is chosen again each time). A device that was never told defaults to the
@@ -43,9 +45,10 @@
   let mode = params.get('mode') || (devDemo ? 'demo' : saved.mode) || 'live';
   if (mode !== 'demo') mode = 'live';
 
-  const session = new HR.Session();
+  const demoSession = new HR.Session();
+  let session = demoSession;                              // the workout that is on the screen
   const ui = new HR.UI(session);
-  const demo = new HR.DemoSource(session, () => ui.update());
+  const demo = new HR.DemoSource(demoSession, () => ui.update());
   demo.speed = speed;
 
   const $ = s => document.querySelector(s);
@@ -60,36 +63,183 @@
   let auto = saved.auto !== false;
   let bridgeOpt = !!saved.bridgeOpt || params.get('bridge') === '1';
   const useBridge = () => isLocal || bridgeOpt;
-  function persist() { store.save({ roster, people, speed, layout, mode, equip, bracelets, kinds, rooms, roomId, auto, bridgeOpt }); }
+  function persist() { store.save({ roster, people, speed, layout, mode, equip, bracelets, kinds, rooms, roomId, showAll, auto, bridgeOpt }); }
 
-  /* ---------- rooms: which room is this workout in ---------- */
+  /* ---------- one workout per room ----------
+     Several rooms can be training at once on one computer. Every room has a workout of its own: its clock,
+     its trainees, its saved copy. A trainee is in one running workout at a time, and her watch feeds it. */
+  const boards = new Map();       // room id ('' before any room was chosen) -> { room, session, key, start, unsaved, running }
+  const makeBoard = room => ({ room, session: new HR.Session(), key: null, start: 0, unsaved: false, running: false });
+  const boardAt = room => { let b = boards.get(room); if (!b) boards.set(room, b = makeBoard(room)); return b; };
+  /** The workout of the selected room: this is where someone new goes. */
+  const here = () => boardAt(roomId || '');
+  const going = () => [...boards.values()].filter(b => !b.session.ended && b.session.users.length);
+  const isSeated = userId => [...boards.values()].some(b => b.session.byId(userId));
+  /** The running workout this trainee is in, if any. */
+  function seatOf(userId) {
+    const p = people.find(x => x.id === userId);
+    const last = p && boards.get(p.room);
+    if (last && !last.session.ended && last.session.byId(userId)) return last;
+    return [...boards.values()].find(b => !b.session.ended && b.session.byId(userId)) || null;
+  }
+
+  /** All the running rooms together, for a screen that shows the whole studio. */
+  const everyone = Object.create(HR.Session.prototype, {
+    users: {
+      get() {
+        const seen = new Map();
+        for (const b of going()) for (const u of b.session.users) if (!seen.has(u.id) || seatOf(u.id) === b) seen.set(u.id, u);
+        return [...seen.values()];
+      }
+    },
+    elapsed: { get: () => Math.max(0, ...going().map(b => b.session.elapsed)) },
+    ended: { value: false }
+  });
+
+  /** Where someone who just showed up goes: back to her last room when a workout is going on there now,
+      otherwise to the selected room. null when there is no open workout to join. */
+  function arrivalRoom(p) {
+    const last = p && p.room ? boards.get(p.room) : null;
+    if (last && !last.session.ended && last.session.users.length) return p.room;
+    if (!here().session.ended) return roomId || '';
+    const other = going()[0];
+    return other ? other.room : null;
+  }
+  const openForArrivals = () => !here().session.ended || going().length > 0;
+
+  function freshBoard(room) {
+    const old = boards.get(room), b = makeBoard(room);
+    if (old) saveBoard(old);                               // one more try, should the last save have failed
+    boards.set(room, b);
+    if (old && session === old.session) showRoom();
+    return b;
+  }
+
+  function enroll(p, room) {
+    let b = boardAt(room);
+    if (b.session.ended) b = freshBoard(room);             // that class is over: this starts the next one
+    b.session.addUser(p);
+    p.room = room;
+    return b;
+  }
+
+  /** Move a trainee, with what was measured, to another room's workout. The caller redraws with showRoom(). */
+  function moveTrainee(id, room) {
+    const p = people.find(x => x.id === id), from = seatOf(id);
+    if (!p || (from && from.room === room)) return false;
+    let to = boardAt(room);
+    if (to.session.ended) to = freshBoard(room);
+    const u = from ? from.session.byId(id) : null;
+    if (from) from.session.removeUser(id);
+    to.session.removeUser(id);
+    if (u) to.session.users.push(u); else to.session.addUser(p);
+    p.room = room;
+    if (u && u.n) {
+      if (!to.key) { to.key = newKey(); to.start = from.start || Date.now(); to.session.elapsed = from.session.elapsed; }
+      to.running = true; to.unsaved = true;
+    }
+    if (from) leftBehind(from);
+    return true;
+  }
+  /** A room someone was moved out of: its saved copy must not keep her. */
+  function leftBehind(b) {
+    if (b.session.users.some(u => u.n > 0)) b.unsaved = !!b.key;
+    else if (b.key) {
+      const key = b.key;
+      b.key = null; b.unsaved = false; b.running = false;
+      saveChain = saveChain.then(() => HR.Api.removeSession(key)).catch(() => HR.log('עותק שמור של אימון ריק לא נמחק'));
+    }
+    if (!b.session.users.length) boards.delete(b.room);
+  }
+
+  /** Put the selected room (or all of them) on the screen. */
+  function showRoom() {
+    if (mode !== 'live') return;
+    session = showAll ? everyone : here().session;
+    ui.session = session;
+    document.body.dataset.all = showAll ? '1' : '';
+    if (session.ended) { ui.showSummary(); noteSaved(here()); }
+    else { setSaveNote(''); ui.showLive(); ui.build(); ui.update(); }
+    renderRoomChip();
+  }
+
+  /** " · חדר X" after a name, when it is not obvious which room someone went to. */
+  const roomNote = userId => {
+    const b = seatOf(userId);
+    return b && b.room && (showAll || b.room !== roomId || going().length > 1) ? ' · חדר ' + nameOfRoom(b.room) : '';
+  };
+
+  /* ---------- rooms: choosing and switching ---------- */
   ui.roomName = () => (mode === 'live' ? roomName() : '');
+  const howMany = n => (n === 1 ? 'מתאמן אחד' : n + ' מתאמנים');
+  function roomStatus(id) {
+    const b = boards.get(id);
+    if (!b || !b.session.users.length) return '';
+    return b.session.ended ? 'האימון הסתיים' : howMany(b.session.users.length);
+  }
+
+  let tabSig = '';
+  /** One room: its name in the header. As soon as another room is training too: a tab for each. */
   function renderRoomChip() {
-    const chip = $('#roomChip');
+    const chip = $('#roomChip'), tabs = $('#roomTabs');
+    const list = rooms.filter(r => roomStatus(r.id) || (!showAll && r.id === roomId));
+    const multi = showAll || list.some(r => r.id !== roomId);
+    chip.hidden = multi; tabs.hidden = !multi;
     chip.dataset.empty = roomName() ? '' : '1';
     $('#roomChipText').textContent = roomName() || 'בחירת חדר';
     chip.querySelector('small').hidden = !roomName();
+    const items = !multi ? [] : list.map(r => ({ id: r.id, name: r.name, sub: roomStatus(r.id), on: !showAll && r.id === roomId }));
+    if (multi && (showAll || going().length > 1)) items.push({ id: '*', name: 'כל החדרים', sub: howMany(everyone.users.length), on: showAll });
+    if (multi) items.push({ id: '+', name: '+ חדר', sub: '', on: false });
+    const sig = JSON.stringify(items);
+    if (sig === tabSig) return;                            // redrawn only on a change, so a click is never lost
+    tabSig = sig;
+    tabs.innerHTML = '';
+    for (const it of items) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'room-tab'; b.dataset.room = it.id;
+      b.setAttribute('aria-pressed', String(it.on));
+      const name = document.createElement('b'); name.textContent = it.name; b.appendChild(name);
+      if (it.sub) { const s = document.createElement('small'); s.textContent = it.sub; b.appendChild(s); }
+      b.addEventListener('click', () => (it.id === '*' ? pickAll() : it.id === '+' ? openRooms() : pickRoom(it.id)));
+      tabs.appendChild(b);
+    }
   }
+  /** Switch the screen to a room. Trainees who were connected before any room was chosen go there too. */
   function pickRoom(id) {
-    roomId = id;
-    if (sessionKey) unsaved = true;                    // the saved copy gets the new room too
-    persist(); renderRoomChip();
+    const loose = boards.get('');
+    roomId = id; showAll = false;
+    if (loose) {
+      if (!loose.session.ended) for (const u of [...loose.session.users]) moveTrainee(u.id, id);
+      boards.delete('');
+    }
+    persist(); showRoom();
+    $('#rooms').close('ok');
+  }
+  function pickAll() {
+    showAll = true;
+    persist(); showRoom();
     $('#rooms').close('ok');
   }
   function openRooms() {
     if (mode !== 'live') return;
     const box = $('#rmList');
     box.innerHTML = '';
-    for (const r of rooms) {
+    const add = (name, sub, pressed, run) => {
       const b = document.createElement('button');
-      b.type = 'button'; b.className = 'rm-btn'; b.textContent = r.name;
-      b.setAttribute('aria-pressed', String(r.id === roomId));
-      b.addEventListener('click', () => pickRoom(r.id));
+      b.type = 'button'; b.className = 'rm-btn';
+      b.textContent = name;
+      if (sub) { const s = document.createElement('small'); s.textContent = sub; b.appendChild(s); }
+      b.setAttribute('aria-pressed', String(pressed));
+      b.addEventListener('click', run);
       box.appendChild(b);
-    }
+    };
+    for (const r of rooms) add(r.name, roomStatus(r.id), !showAll && r.id === roomId, () => pickRoom(r.id));
+    if (showAll || going().length > 1) add('כל החדרים', howMany(everyone.users.length), showAll, pickAll);
     if (!$('#rooms').open) $('#rooms').showModal();
   }
   $('#roomChip').addEventListener('click', openRooms);
+  $('#btnSumRooms').addEventListener('click', openRooms);
   $('#rooms').addEventListener('click', e => { if (e.target === $('#rooms')) $('#rooms').close(); });
 
   function fillRooms() {
@@ -103,8 +253,11 @@
       row.querySelector('button').addEventListener('click', () => {
         captureRooms();
         if (rooms.length <= 1) { flash('חייב להישאר לפחות חדר אחד', 'error', 4000); return; }
+        const b = boards.get(r.id);
+        if (b && !b.session.ended && b.session.users.length) { flash('בחדר הזה מתקיים אימון. מסיימים אותו לפני שמסירים את החדר', 'error', 6000); return; }
         rooms = rooms.filter(x => x.id !== r.id);
-        if (roomId === r.id) roomId = null;
+        boards.delete(r.id);
+        if (roomId === r.id) { roomId = null; showRoom(); }
         persist(); fillRooms(); renderRoomChip();
       });
       box.appendChild(row);
@@ -151,10 +304,11 @@
   // On a tile: the bracelet number, or the name of the watch, to tell devices apart.
   // Devices that came through the bridge always carry their number.
   ui.tagOf = userId => {
-    const w = mode === 'live' ? watchOf(userId) : null;
-    if (!w) return '';
-    const number = kindOf(w.id) === 'bracelet' || w.id.startsWith('bridge:') ? labelOf(w.id) : '';
-    return number ? showLabel(number) : w.name;
+    if (mode !== 'live') return '';
+    const w = watchOf(userId), seat = showAll ? seatOf(userId) : null;
+    const number = w && (kindOf(w.id) === 'bracelet' || w.id.startsWith('bridge:')) ? labelOf(w.id) : '';
+    const device = !w ? '' : number ? showLabel(number) : w.name;
+    return [seat && nameOfRoom(seat.room), device].filter(Boolean).join(' · ');
   };
 
   function applyEquip() {
@@ -213,13 +367,12 @@
   chipAct.addEventListener('click', () => { const run = chipRun; restChip(); if (run) run(); });
 
   /* ---------- workouts ---------- */
-  let liveTimer = null, liveRunning = false;
 
   /* ---------- saving workouts to the server ----------
      A workout is saved under one key, so saving again only updates it: once a minute while it runs,
-     when it ends, and before the board is reset or switched to the demo. If the server cannot be
+     when it ends, and before it is replaced or the board is switched to the demo. If the server cannot be
      reached the workout stays marked unsaved and the next save tries again. */
-  let sessionKey = null, sessionStart = 0, unsaved = false, saveChain = Promise.resolve(), warnedSave = false;
+  let saveChain = Promise.resolve(), warnedSave = false;
   const newKey = () => 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
   /** One value per 5 seconds (average), enough to redraw the workout later. */
@@ -232,129 +385,140 @@
     return out;
   }
 
-  function buildPayload() {
-    const results = session.users.filter(u => u.n > 0).map(u => ({
+  function buildPayload(b) {
+    const s = b.session;
+    const results = s.users.filter(u => u.n > 0).map(u => ({
       id: u.id, name: u.name, age: u.ageAtStart, weight: u.weight, sex: u.sex, maxHr: u.maxHr,
-      avgHr: session.avgOf(u), peakHr: u.peak, kcal: u.kcal, points: u.points,
+      avgHr: s.avgOf(u), peakHr: u.peak, kcal: u.kcal, points: u.points,
       zoneSecs: u.zoneSecs.map(v => Math.round(v * 10) / 10), series: thin(u.history)
     }));
-    return results.length ? { id: sessionKey, startedAt: sessionStart, durationS: Math.round(session.elapsed), room: roomName(), results } : null;
+    return results.length ? { id: b.key, startedAt: b.start, durationS: Math.round(s.elapsed), room: nameOfRoom(b.room), results } : null;
   }
 
-  /** Resolves to 'saved', 'failed' or 'none' (nothing to save). */
-  function saveSession() {
-    if (mode !== 'live' || !sessionKey || !unsaved || HR.Api.available === false) return Promise.resolve('none');
-    const payload = buildPayload();
+  /** Save one room's workout. Resolves to 'saved', 'failed' or 'none' (nothing to save). */
+  function saveBoard(b) {
+    if (!b.key || !b.unsaved) return Promise.resolve('none');
+    const payload = buildPayload(b);
     if (!payload) return Promise.resolve('none');
-    unsaved = false;                                   // a heartbeat that arrives meanwhile marks it again
+    b.unsaved = false;                                 // a heartbeat that arrives meanwhile marks it again
     saveChain = saveChain.then(async () => {
       try { await HR.Api.saveSession(payload); warnedSave = false; return 'saved'; }
-      catch (e) { unsaved = true; return 'failed'; }
+      catch (e) { b.unsaved = true; return 'failed'; }
     });
     return saveChain;
   }
+  const saveAll = () => Promise.all([...boards.values()].map(saveBoard));
 
   function setSaveNote(text, state) {
     const n = $('#sumSave');
     n.textContent = text || '';
     n.dataset.state = state || '';
   }
+  /** What the summary of a finished workout says about its saved copy. */
+  function noteSaved(b) {
+    if (!b.key) setSaveNote('');
+    else if (b.unsaved) setSaveNote('האימון עוד לא נשמר. ננסה שוב מעצמנו', 'error');
+    else setSaveNote(HR.Api.available === false ? 'האימון נשמר ביומן בדפדפן הזה' : 'האימון נשמר בהיסטוריה', 'ok');
+  }
 
   setInterval(async () => {
-    if (mode !== 'live' || session.ended) return;
-    if (await saveSession() === 'failed' && !warnedSave) {
+    if ((await saveAll()).includes('failed') && !warnedSave) {
       warnedSave = true;
-      flash('האימון לא נשמר בשרת. ננסה שוב בעוד דקה', 'error', 10000);
+      flash('האימון לא נשמר. ננסה שוב בעוד דקה', 'error', 10000);
     }
   }, 60000);
 
-  /* ---------- a crash or a reload does not lose the running workout ----------
+  /* ---------- a crash or a reload does not lose the running workouts ----------
      The numbers are copied to the computer every few seconds. A page opened again within 20 minutes
-     continues the same workout; only the watches have to be connected again. */
+     continues the same workouts; only the watches have to be connected again. */
   const SNAP = 'hr.snapshot';
   function takeSnapshot() {
-    if (mode !== 'live' || session.ended || !sessionKey) return;
-    const users = session.users.filter(u => u.n > 0).map(u => ({ ...u, zone: u.zone.id, history: u.history.slice(-900), live: false, lastSeen: 0 }));
-    if (!users.length) return;
-    try { localStorage.setItem(SNAP, JSON.stringify({ at: Date.now(), key: sessionKey, start: sessionStart, elapsed: session.elapsed, users })); }
-    catch (e) { /* no room: the server copy is still there */ }
+    const open = [...boards.values()].filter(b => !b.session.ended && b.key).map(b => ({
+      room: b.room, key: b.key, start: b.start, elapsed: b.session.elapsed,
+      users: b.session.users.filter(u => u.n > 0).map(u => ({ ...u, zone: u.zone.id, history: u.history.slice(-900), live: false, lastSeen: 0 }))
+    })).filter(s => s.users.length);
+    try {
+      if (open.length) localStorage.setItem(SNAP, JSON.stringify({ at: Date.now(), boards: open }));
+      else localStorage.removeItem(SNAP);              // finished and reset workouts are not reopened
+    } catch (e) { /* no room: the server copy is still there */ }
   }
-  const dropSnapshot = () => { try { localStorage.removeItem(SNAP); } catch (e) { /* storage unavailable */ } };
   function readSnapshot() {
     try {
       const s = JSON.parse(localStorage.getItem(SNAP));
-      return s && Array.isArray(s.users) && s.users.length && Date.now() - s.at < 20 * 60000 ? s : null;
-    } catch (e) { return null; }
+      if (!s || !(Date.now() - s.at < 20 * 60000)) return [];
+      const list = Array.isArray(s.boards) ? s.boards : [{ ...s, room: roomId || '' }];   // written when there was one workout
+      return list.filter(x => x && Array.isArray(x.users) && x.users.length);
+    } catch (e) { return []; }
   }
-  function restoreSnapshot(s) {
-    sessionKey = s.key; sessionStart = s.start; unsaved = true;
-    session.users = s.users.map(u => ({ ...u, zone: HR.ZONES[u.zone] || HR.ZONES[0] }));
-    session.elapsed = s.elapsed;
-    ui.build(); ui.update();
-    takeSnapshot();
+  function restoreSnapshot(list) {
+    for (const s of list) {
+      // A workout without a room (or whose room was removed meanwhile) comes back in the selected one.
+      const room = rooms.some(r => r.id === s.room) ? s.room : (roomId || '');
+      const b = boardAt(room);
+      if (!b.key) { b.key = s.key; b.start = s.start; b.session.elapsed = s.elapsed; }
+      b.unsaved = true;
+      for (const u of s.users) if (!b.session.byId(u.id)) b.session.users.push({ ...u, zone: HR.ZONES[u.zone] || HR.ZONES[0] });
+    }
   }
   setInterval(takeSnapshot, 5000);
   window.addEventListener('pagehide', takeSnapshot);
 
-  /** Real board: the clock starts with the first heartbeat that arrives. */
-  function startLive(keepWearers) {
-    demo.stop();
-    clearInterval(liveTimer);
-    saveSession();                                     // keep the workout that is about to be replaced
-    sessionKey = null; unsaved = false;
-    dropSnapshot();
-    // Studio bracelets stay connected but belong to nobody: who wears which one is chosen again.
-    // A trainee's own watch stays hers.
-    if (!keepWearers) for (const w of watches.values()) if (kindOf(w.id) === 'bracelet') w.userId = null;
-    session.setUsers(people.filter(p => watchOf(p.id)));   // the board shows whoever is connected now
-    liveRunning = false;
-    ui.build();
-    ui.showLive();
-    // The clock follows the real time between ticks, so it stays right even when the browser slows a background tab down.
-    let lastTick = performance.now();
-    liveTimer = setInterval(() => {
-      const now = performance.now(), d = (now - lastTick) / 1000;
-      lastTick = now;
-      if (liveRunning && !session.ended) session.elapsed += d;
-      ui.update();
-    }, 1000);
-    if (!auto && !keepWearers && [...watches.values()].some(w => kindOf(w.id) === 'bracelet')) openBracelets();
-  }
+  /* Real board: a room's clock starts with the first heartbeat that arrives in it. The clocks follow the real
+     time between ticks, so they stay right even when the browser slows a background tab down. */
+  let lastTick = performance.now();
+  setInterval(() => {
+    const now = performance.now(), d = (now - lastTick) / 1000;
+    lastTick = now;
+    for (const b of boards.values()) if (b.running && !b.session.ended) b.session.elapsed += d;
+    if (mode === 'live') { ui.update(); renderRoomChip(); }
+  }, 1000);
 
-  /** Throw the running workout away and start from zero: same trainees, same watches, nothing saved.
+  /** Throw the room's workout away and start from zero: same trainees, same watches, nothing saved.
       A copy that was already saved along the way is removed from the server too. */
   async function resetSession() {
-    const warn = mode === 'live' && sessionKey
-      ? 'לאפס את האימון? הנתונים של האימון הנוכחי יימחקו ולא יישמרו ביומן.'
-      : 'לאפס את האימון ולהתחיל מאפס?';
+    if (mode === 'demo') { if (confirm('לאפס את האימון ולהתחיל מאפס?')) startDemo(); return; }
+    if (showAll) return;
+    const b = here(), inRoom = roomName() ? ' בחדר ' + roomName() : '';
+    const warn = b.key
+      ? 'לאפס את האימון' + inRoom + '? הנתונים של האימון הנוכחי יימחקו ולא יישמרו ביומן.'
+      : 'לאפס את האימון' + inRoom + ' ולהתחיל מאפס?';
     if (!confirm(warn)) return;
-    if (mode === 'demo') { startDemo(); return; }
-    const key = sessionKey;
-    sessionKey = null; unsaved = false;                // nothing is left to save
+    const key = b.key;
+    b.key = null; b.unsaved = false;                   // nothing is left to save
     await saveChain;                                   // a save already on its way finishes first
-    if (key && HR.Api.available !== false) {
+    if (key) {
       try { await HR.Api.removeSession(key); }
-      catch (e) { flash('האימון אופס, אבל העותק שנשמר בשרת לא נמחק', 'error', 10000); }
+      catch (e) { flash('האימון אופס, אבל העותק שנשמר ביומן לא נמחק', 'error', 10000); }
     }
-    setSaveNote('');
-    startLive(true);
+    b.session.setUsers(people.filter(p => b.session.byId(p.id) && watchOf(p.id)));
+    b.key = null; b.unsaved = false; b.running = false;
+    takeSnapshot();
+    showRoom();
     flash('האימון אופס', '', 4000);
   }
   $('#btnReset').addEventListener('click', resetSession);
 
-  /** A clean start: the workout so far is kept in the logbook, every watch is disconnected and the
-      board is empty until watches are connected again. The trainee list itself stays. */
+  /** A clean start for the selected room: its workout is kept in the logbook, its watches are disconnected and
+      it is empty until watches are connected again. Other rooms go on. The trainee list itself stays. */
   async function newWorkout(ask) {
     if (mode === 'demo') { fillSettings(); $('#settings').showModal(); return; }
-    if (ask && !session.ended && sessionKey && !confirm('להתחיל אימון חדש? האימון הנוכחי יישמר ביומן והשעונים ינותקו.')) return;
-    const saved = await saveSession();                 // keep the workout that is about to be replaced
-    if (saved === 'failed' && !confirm('האימון הנוכחי לא נשמר בשרת. להמשיך בכל זאת? הנתונים שלו יאבדו.')) return;
-    for (const id of [...watches.keys()]) dropWatch(id);
-    autoState.ignore.clear(); autoState.retryAt.clear(); autoState.asked.clear();   // a new workout: everyone who is here may join again
-    setSaveNote('');
-    startLive();
+    if (showAll) return;
+    const b = here(), inRoom = roomName() ? ' בחדר ' + roomName() : '';
+    if (ask && !b.session.ended && b.key && !confirm('להתחיל אימון חדש' + inRoom + '? האימון הנוכחי יישמר ביומן והשעונים שלו ינותקו.')) return;
+    const saved = await saveBoard(b);                  // keep the workout that is about to be replaced
+    if (saved === 'failed' && !confirm('האימון הנוכחי לא נשמר ביומן. להמשיך בכל זאת? הנתונים שלו יאבדו.')) return;
+    const others = going().some(x => x !== b);
+    for (const w of [...watches.values()]) {
+      const seat = w.userId ? seatOf(w.userId) : null;
+      if (!others || !w.userId || (b.session.byId(w.userId) && (!seat || seat === b))) dropWatch(w.id);
+    }
+    // a new workout: whoever was disconnected by hand here may join again
+    for (const [id, room] of [...autoState.ignore]) if (!others || room === b.room) autoState.ignore.delete(id);
+    autoState.retryAt.clear(); autoState.asked.clear();
+    freshBoard(b.room);
+    takeSnapshot();
     refillPeople(); restChip();
-    flash('אימון חדש. מחברים שעונים כדי להתחיל', '', 5000);
+    flash('אימון חדש' + inRoom + '. מחברים שעונים כדי להתחיל', '', 5000);
     openRooms();                                       // the room is chosen before every workout
     pendingCheckin = true;                             // and then the waiting watches are put on their trainees
   }
@@ -367,11 +531,12 @@
 
   /** Demo: ages are read now, and max HR / zones are fixed from them. */
   function startDemo() {
-    clearInterval(liveTimer); liveTimer = null;
     demo.stop();
     demo.skip.clear();
+    session = demoSession; ui.session = demoSession;
+    document.body.dataset.all = '';
     const present = roster.filter(p => p.present);
-    session.setUsers(present.length >= 1 ? present : roster.slice(0, 1));
+    demoSession.setUsers(present.length >= 1 ? present : roster.slice(0, 1));
     demo.init();
     demo.prime(1500);         // open mid-class so the screen is alive immediately
     ui.build();
@@ -379,58 +544,65 @@
     demo.start();
   }
 
-  function startWorkout() { mode === 'demo' ? startDemo() : startLive(); }
-
   function endWorkout() {
-    demo.stop();
-    session.ended = true;
-    dropSnapshot();                                    // a finished workout is not reopened
+    if (mode === 'demo') { demo.stop(); demoSession.ended = true; ui.showSummary(); setSaveNote(''); return; }
+    if (showAll) return;
+    const b = here();
+    b.session.ended = true;
+    takeSnapshot();                                    // a finished workout is not reopened
     ui.showSummary();
-    const noServer = HR.Api.available === false;       // a static copy of the site: nothing is saved anywhere
-    setSaveNote(mode === 'live' && unsaved && !noServer ? 'שומר בהיסטוריה…' : '', '');
-    saveSession().then(r => {
-      if (noServer) setSaveNote('');
-      else if (r === 'saved') setSaveNote('האימון נשמר בהיסטוריה', 'ok');
-      else if (r === 'failed') setSaveNote('האימון עוד לא נשמר: אין חיבור לשרת. ננסה שוב מעצמנו', 'error');
-      else if (mode === 'live' && sessionKey) setSaveNote('האימון נשמר בהיסטוריה', 'ok');
-    });
+    setSaveNote(b.unsaved ? 'שומר בהיסטוריה…' : '', '');
+    saveBoard(b).then(() => { if (session === b.session && b.session.ended) noteSaved(b); });
+    renderRoomChip();
   }
 
   function setMode(m) {
-    if (mode === 'live') saveSession();                // leaving the real board: keep what was measured
+    if (mode === 'live') saveAll();                    // leaving the real board: keep what was measured
     mode = m === 'demo' ? 'demo' : 'live';
     document.body.dataset.mode = mode;
     $('#modeChip').hidden = mode !== 'demo';
     $('#btnDemo').textContent = mode === 'demo' ? 'חזרה ללוח האמיתי' : 'הדגמה';
     persist();
-    startWorkout();
+    if (mode === 'demo') startDemo();
+    else { demo.stop(); showRoom(); }                  // the rooms are where they were left
     clearTimeout(chipTimer); restChip();
   }
 
-  /** Bring the running session in line with the people list without losing anyone's numbers. */
+  /** Bring the running workouts in line with the people list without losing anyone's numbers. */
   function syncLive() {
     if (mode !== 'live') return;
-    // On the board: trainees with a connected watch, and anyone who already has numbers this workout.
+    // On the board: trainees with a connected watch, and anyone who already has numbers in that workout.
     for (const p of people) {
-      if (session.byId(p.id)) session.updateProfile(p.id, p);
-      else if (watchOf(p.id)) session.addUser(p);
+      for (const b of boards.values()) if (b.session.byId(p.id)) b.session.updateProfile(p.id, p);
+      if (watchOf(p.id) && !isSeated(p.id)) { const room = arrivalRoom(p); if (room !== null) enroll(p, room); }
     }
-    for (const u of [...session.users]) {
-      if (!people.some(p => p.id === u.id) || (!watchOf(u.id) && !u.n)) session.removeUser(u.id);
+    for (const b of boards.values()) {
+      for (const u of [...b.session.users]) {
+        if (!people.some(p => p.id === u.id) || (!watchOf(u.id) && !u.n)) b.session.removeUser(u.id);
+      }
     }
     ui.build();
     ui.update();
+    renderRoomChip();
   }
 
   /* ---------- watches ---------- */
   function onBpm(devId, bpm, dt) {
     const w = watches.get(devId);
-    if (!w || mode !== 'live' || session.ended) return;
+    if (!w || mode !== 'live') return;
     w.state = 'on';
     if (!w.userId) return;                              // a studio bracelet nobody wears yet
-    if (!liveRunning) { liveRunning = true; if (!sessionKey) { sessionKey = newKey(); sessionStart = Date.now(); } }
-    unsaved = true;
-    session.push(w.userId, bpm, dt);
+    const b = seatOf(w.userId);
+    if (!b) return;                                     // her workout has ended
+    b.running = true;
+    if (!b.key) { b.key = newKey(); b.start = Date.now(); }
+    b.unsaved = true;
+    const u = b.session.byId(w.userId);
+    if (u && u.lastSeen) {                              // the link was down for a few seconds up to two minutes
+      const gap = (performance.now() - u.lastSeen) / 1000 - dt;
+      if (gap > 4 && gap <= 120) b.session.fill(u.id, gap);
+    }
+    b.session.push(w.userId, bpm, dt);
     ui.requestUpdate();
   }
 
@@ -547,7 +719,7 @@
 
   /** Attach a connected source (Bluetooth watch or the local bridge). Resolves to false when the
       connection was cancelled. A studio bracelet may stay unassigned until "who wears what" is answered. */
-  async function attach(devId, src, name, forId, quiet, kindOpt) {
+  async function attach(devId, src, name, forId, quiet, kindOpt, roomOpt) {
     const old = watches.get(devId);
     const kind = kindOpt || kindOf(devId);
     let person = forId ? people.find(p => p.id === forId) : null;
@@ -581,13 +753,16 @@
       }
     }
     watches.set(devId, { id: devId, src, userId: person ? person.id : null, name, state: 'on' });
+    if (person && !seatOf(person.id)) {
+      const room = roomOpt != null ? roomOpt : (roomId || '');
+      if (!boardAt(room).session.ended) enroll(person, room);   // a finished summary is not wiped by a connection
+    }
     persist();
-    if (person && !session.byId(person.id)) session.addUser(person);
     ui.build(); ui.update();
-    refillPeople();
+    refillPeople(); renderRoomChip();
     if (quiet) return true;                                // several at once: one summary at the end
     if (!person && kind === 'bracelet') { flash(tag + ' מחובר. בוחרים מי עונד אותו או רושמים שם', '', 8000); openBracelets(); }
-    else if (person) flash((tag || name) + ' מחובר, משויך אל ' + person.name);
+    else if (person) flash((tag || name) + ' מחובר, משויך אל ' + person.name + roomNote(person.id));
     return true;
   }
 
@@ -618,7 +793,7 @@
     ui.pendingId = opt.forId || null;
     if (opt.forId) {
       const p = people.find(x => x.id === opt.forId);
-      if (p && !session.byId(p.id) && !session.ended) { session.addUser(p); ui.build(); }
+      if (p && !seatOf(p.id) && !here().session.ended) { enroll(p, roomId || ''); ui.build(); }
       ui.update();
     }
     try { await connectWatchInner(opt); }
@@ -942,7 +1117,9 @@
      the name it had last time. A new one appears as "שעון N" until someone writes the name (press its tile).
      Through the local bridge this covers every watch that broadcasts. In the browser alone it covers the
      devices Chrome keeps: chosen once from its list, with the flag that lets it keep them. */
-  const autoState = { busy: false, ignore: new Set(), retryAt: new Map(), fails: new Map(), asked: new Map(), source: '' };
+  // ignore: watches disconnected by hand, by device id -> the room they were in then
+  const autoState = { busy: false, ignore: new Map(), retryAt: new Map(), fails: new Map(), asked: new Map(), source: '' };
+  const ignoreWatch = w => autoState.ignore.set(w.id, ((w.userId && seatOf(w.userId)) || here()).room);
 
   const autoName = (id, kind) => {
     const label = labelOf(id);
@@ -964,8 +1141,10 @@
     let name = rawName;
     if ([...watches.values()].some(w => w.id !== id && w.name === name)) name += ' · ' + HR.BleSource.shortId(id);
     const p = autoOwner(id, name, kind);
-    const ok = await attach(id, src, name, p.id, true, kind);
-    if (ok) { HR.log(name + ': חובר אוטומטית אל ' + p.name); flash(p.name + ' מחובר', '', 5000); }
+    const seat = seatOf(p.id), room = seat ? seat.room : arrivalRoom(p);
+    if (room === null) { src.disconnect(); return false; }
+    const ok = await attach(id, src, name, p.id, true, kind, room);
+    if (ok) { HR.log(name + ': חובר אוטומטית אל ' + p.name); flash(p.name + ' מחובר' + roomNote(p.id), '', 5000); }
     return ok;
   }
 
@@ -999,18 +1178,22 @@
     let list;
     try { list = await navigator.bluetooth.getDevices(); } catch (e) { return; }
     const now = Date.now();
+    // Every attempt on a device that is not there holds the computer's radio for a few seconds, and the watches that
+    // are working share it: with watches on the board the attempts are spaced out.
+    if (watches.size && now - (autoState.lastTry || 0) < 15000) return;
     const dev = list.filter(d => !watches.has(d.id) && !autoState.ignore.has(d.id) && (autoState.retryAt.get(d.id) || 0) <= now)
       .sort((a, b) => (autoState.fails.get(a.id) || 0) - (autoState.fails.get(b.id) || 0))[0];
     if (!dev) return;
+    autoState.lastTry = now;
     const src = new HR.BleSource(() => {}, state => { if (state === 'reconnecting') src.disconnect(); });
     try { await src.connectTo(dev, 6000, x => watches.has(x)); }
     catch (e) {
       const n = (autoState.fails.get(dev.id) || 0) + 1;
       autoState.fails.set(dev.id, n);
-      autoState.retryAt.set(dev.id, Date.now() + Math.min(45000, 7000 * n));
+      autoState.retryAt.set(dev.id, Date.now() + Math.min(watches.size ? 180000 : 45000, 7000 * n));
       return;
     }
-    if (!auto || mode !== 'live' || session.ended || watches.has(dev.id)) { src.disconnect(); return; }
+    if (!auto || mode !== 'live' || !openForArrivals() || watches.has(dev.id)) { src.disconnect(); return; }
     autoState.fails.delete(dev.id);
     src.onBpm = (bpm, dt) => onBpm(dev.id, bpm, dt);
     src.onState = (state, info) => linkState(dev.id, src, state, info);
@@ -1024,8 +1207,8 @@
   }
 
   async function autoTick() {
-    if (!auto || mode !== 'live' || session.ended || connecting || autoState.busy) return;
-    if (document.querySelector('#assign[open], #confirmHr[open], #checkin[open], #prev[open], #bracelets[open]')) return;   // someone is choosing by hand
+    if (!auto || mode !== 'live' || !openForArrivals() || connecting || autoState.busy) return;
+    if (document.querySelector('#assign[open], #confirmHr[open], #checkin[open], #prev[open], #bracelets[open], #rooms[open]')) return;   // someone is choosing by hand
     autoState.busy = true;
     try {
       const list = useBridge() ? await bridgeList() : null;
@@ -1058,13 +1241,15 @@
     if (!p) return;
     $('#dNameIn').value = p.guestOf ? '' : p.name;
     $('#dNameIn').placeholder = p.name;
+    $('#dAge').value = p.age; $('#dWeight').value = p.weight; $('#dSex').value = p.sex === 'm' ? 'm' : 'f';
     const names = $('#dPeople'); names.innerHTML = '';
     for (const x of people) if (x.id !== id && !x.guestOf && !watchOf(x.id)) { const o = document.createElement('option'); o.value = x.name; names.appendChild(o); }
     const sel = $('#dRoom'); sel.innerHTML = '';
     const add = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); };
-    if (!roomName()) add('', 'בוחרים חדר');
+    const seat = seatOf(id), at = seat ? seat.room : (roomId || '');
+    if (!at) add('', 'בוחרים חדר');
     for (const r of rooms) add(r.id, r.name);
-    sel.value = roomId || '';
+    sel.value = at;
   };
 
   /** A new name for the trainee on this tile; the name of an existing trainee moves the watch (and what was
@@ -1076,10 +1261,10 @@
     const target = people.find(p => p.id !== fromId && !p.guestOf && p.name.trim() === name);
     if (!target) {
       from.name = name; delete from.guestOf;
-      session.updateProfile(from.id, from);
+      for (const b of boards.values()) b.session.updateProfile(from.id, from);
       if (w && kindOf(w.id) === 'bracelet' && braceletOf(w.id)) braceletOf(w.id).lastUserId = from.id;
     } else {
-      if (watchOf(target.id)) { flash(target.name + ' כבר מחובר לשעון אחר', 'error', 6000); return; }
+      if (watchOf(target.id)) { flash(target.name + ' כבר מחובר לשעון אחר', 'error', 6000); return false; }
       if (w) {
         w.userId = target.id;
         if (kindOf(w.id) === 'watch') {
@@ -1087,8 +1272,12 @@
           if (from.deviceId === w.id) { delete from.deviceId; delete from.deviceName; delete from.deviceRaw; }
         } else if (braceletOf(w.id)) braceletOf(w.id).lastUserId = target.id;
       }
-      const u = session.byId(fromId);
-      if (u) { if (session.byId(target.id)) session.removeUser(fromId); else { u.id = target.id; session.updateProfile(target.id, target); } }
+      const b = seatOf(fromId), u = b && b.session.byId(fromId);
+      if (u) {
+        if (seatOf(target.id)) b.session.removeUser(fromId);
+        else { u.id = target.id; b.session.updateProfile(target.id, target); target.room = b.room; }
+        if (b.key) b.unsaved = true;
+      }
       if (from.guestOf) people = people.filter(p => p !== from);
     }
     persist(); syncLive(); refillPeople(); ui.update();
@@ -1097,9 +1286,30 @@
 
   $('#dSave').addEventListener('click', () => {
     const id = ui.openId, name = $('#dNameIn').value.trim(), room = $('#dRoom').value;
-    if (room && room !== roomId) { roomId = room; if (sessionKey) unsaved = true; persist(); renderRoomChip(); }
     $('#detail').close();
-    if (id && name) renameTrainee(id, name);
+    if (!id) return;
+    // Age, weight and sex decide the zones and the calories.
+    const own = people.find(x => x.id === id);
+    if (own) {
+      const num = (el, lo, hi, d) => { const v = parseInt(el.value, 10); return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d; };
+      const prof = { age: num($('#dAge'), 10, 95, own.age), weight: num($('#dWeight'), 30, 200, own.weight), sex: $('#dSex').value === 'm' ? 'm' : 'f' };
+      if (prof.age !== own.age || prof.weight !== own.weight || prof.sex !== own.sex) {
+        Object.assign(own, prof);
+        for (const b of boards.values()) b.session.updateProfile(own.id, own);
+        persist(); refillPeople(); ui.update();
+        flash('הפרטים של ' + own.name + ' עודכנו', '', 4000);
+      }
+    }
+    const seat = seatOf(id), moving = !!(room && seat && seat.room !== room);
+    // Before any room was chosen, choosing one here is choosing it for the whole screen.
+    if (moving && !roomId) pickRoom(room);
+    else if (moving) moveTrainee(id, room);
+    const p = people.find(x => x.id === id);
+    const renamed = !name || renameTrainee(id, name) !== false;
+    if (moving) {
+      persist(); showRoom(); refillPeople();
+      if (renamed) flash((name || (p && p.name) || '') + ' עכשיו בחדר ' + nameOfRoom(room), '', 5000);
+    }
   });
   $('#dNameIn').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('#dSave').click(); } });
   $('#bridgeIn').addEventListener('change', e => { bridgeOpt = e.target.checked; persist(); autoTick(); });
@@ -1276,7 +1486,7 @@
     if (owner) {
       const o = document.createElement('span'); o.className = 'ci-owner'; o.textContent = owner.name;
       const x = document.createElement('button'); x.type = 'button'; x.className = 'mini-btn'; x.textContent = 'ביטול';
-      x.addEventListener('click', () => { autoState.ignore.add(id); dropWatch(id); syncLive(); refillPeople(); ui.update(); ci.pSig = ''; ciRender(); });
+      x.addEventListener('click', () => { ignoreWatch(w); dropWatch(id); syncLive(); refillPeople(); ui.update(); ci.pSig = ''; ciRender(); });
       r.act.append(o, x);
     } else if (busy) {
       const s = document.createElement('span'); s.className = 'ci-busy'; s.textContent = 'מתחבר…'; r.act.appendChild(s);
@@ -1508,7 +1718,9 @@
         });
         people.push(person);
       } else if (v) person = people.find(p => p.id === v) || null;
+      const was = w.userId ? seatOf(w.userId) : null;
       w.userId = person ? person.id : null;
+      if (person && was && !seatOf(person.id)) enroll(person, was.room);
       if (b && person) b.lastUserId = person.id;            // for the "again" button next time
     }
     persist();
@@ -1545,11 +1757,11 @@
   ui.onPeople = async (act, id) => {
     if ($('#settings').open) applyPeopleEdits();          // keep what was typed before the table is rebuilt
     if (act === 'watch') await connectWatch({ forId: id });
-    else if (act === 'unwatch') { const w = watchOf(id); if (w) { autoState.ignore.add(w.id); dropWatch(w.id); flash(w.name + ' נותק', '', 4000); syncLive(); } }
+    else if (act === 'unwatch') { const w = watchOf(id); if (w) { ignoreWatch(w); dropWatch(w.id); flash(w.name + ' נותק', '', 4000); syncLive(); } }
     else if (act === 'remove') {
       const p = people.find(x => x.id === id);
       if (!p || !confirm('להסיר את ' + p.name + ' מהלוח?')) return;
-      const w = watchOf(id); if (w) { autoState.ignore.add(w.id); dropWatch(w.id); }
+      const w = watchOf(id); if (w) { ignoreWatch(w); dropWatch(w.id); }
       people = people.filter(x => x.id !== id);
       persist(); syncLive();
     }
@@ -1577,7 +1789,7 @@
     const rv = settings.returnValue;
     settings.returnValue = '';
     if (rv !== 'start' && rv !== 'save') return;
-    if (mode === 'demo') { roster = ui.readRoster(roster); persist(); startWorkout(); }
+    if (mode === 'demo') { roster = ui.readRoster(roster); persist(); startDemo(); }
     else { applyPeopleEdits(); captureRooms(); }
   });
   document.addEventListener('keydown', e => {
@@ -1587,7 +1799,10 @@
   $('#btnEnd').addEventListener('click', () => {
     if (confirm('לסיים את האימון ולהציג סיכום?')) endWorkout();
   });
-  $('#btnBack').addEventListener('click', () => { session.ended = false; setSaveNote(''); ui.showLive(); if (mode === 'demo') demo.start(); });
+  $('#btnBack').addEventListener('click', () => {
+    session.ended = false; setSaveNote('');
+    if (mode === 'demo') { ui.showLive(); demo.start(); } else { showRoom(); takeSnapshot(); }
+  });
   $('#btnNew').addEventListener('click', () => newWorkout(false));   // the workout was ended and saved already
 
   $('#btnWatch').addEventListener('click', () => connectWatch());
@@ -1612,13 +1827,11 @@
   renderAuto();
   $('#bridgeWrap').hidden = isLocal;
   $('#bridgeIn').checked = bridgeOpt;
-  const snapshot = readSnapshot();                    // read before the board starts fresh
+  const snapshot = readSnapshot();
+  restoreSnapshot(snapshot);
   setMode(mode);
-  if (mode === 'live' && snapshot) {
-    restoreSnapshot(snapshot);
-    flash('האימון שהיה פתוח שוחזר. מחברים שוב את השעונים דרך "שעונים קודמים"', 'wait', 15000);
-  }
-  if (mode === 'live' && !roomName()) openRooms();    // first run: ask which room before anything starts
+  if (mode === 'live' && snapshot.length) flash('האימון שהיה פתוח שוחזר. מחברים שוב את השעונים דרך "שעונים קודמים"', 'wait', 15000);
+  if (mode === 'live' && !roomName() && !showAll) openRooms();    // first run: ask which room before anything starts
 
   if (params.get('summary') === '1') endWorkout();   // handy for design checks
 })(window.HR);

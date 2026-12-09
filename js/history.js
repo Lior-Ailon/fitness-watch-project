@@ -15,19 +15,81 @@
     return r.json();
   }
 
-  // Relative URLs, so the board works from a sub-folder (a copy of the site under /fitness/) and never
-  // talks to another application's /api at the root of the domain.
-  HR.Api = {
-    available: null,       // null until checked; false on a static copy of the site, which has no server behind it
-    saveSession: payload => call('POST', 'api/sessions', payload),
-    removeSession: id => call('DELETE', 'api/sessions/' + encodeURIComponent(id)),
-    athletes: () => call('GET', 'api/athletes'),
-    history: id => call('GET', 'api/athletes/' + encodeURIComponent(id) + '/history'),
-    removeAthlete: id => call('DELETE', 'api/athletes/' + encodeURIComponent(id))
+  /* ---------- the logbook without a server ----------
+     A copy of the site with no server behind it (the published page) keeps the logbook in this browser instead,
+     and answers the same questions from the workouts saved here. It stays on this computer and this browser. */
+  const LOGBOOK = 'hr.logbook', MAX_LOCAL = 500;
+  const Local = {
+    read() {
+      try { const j = JSON.parse(localStorage.getItem(LOGBOOK)); return j && j.sessions && typeof j.sessions === 'object' ? j : { sessions: {} }; }
+      catch (e) { return { sessions: {} }; }
+    },
+    write(db) {
+      const ids = Object.keys(db.sessions).sort((a, b) => db.sessions[a].startedAt - db.sessions[b].startedAt);
+      while (ids.length > MAX_LOCAL) delete db.sessions[ids.shift()];
+      for (;;) {
+        try { localStorage.setItem(LOGBOOK, JSON.stringify(db)); return; }
+        catch (e) { if (ids.length <= 1) throw e; delete db.sessions[ids.shift()]; }   // no room left: the oldest goes first
+      }
+    },
+    save(p) {
+      if (!p || !p.id || !Array.isArray(p.results) || !p.results.length) throw new Error('no results');
+      const db = Local.read();
+      db.sessions[p.id] = {
+        id: p.id, startedAt: p.startedAt, durationS: p.durationS, room: p.room || '',
+        results: p.results.map(r => ({ id: r.id, name: r.name, age: r.age, weight: r.weight, sex: r.sex, maxHr: r.maxHr, avgHr: r.avgHr, peakHr: r.peakHr, kcal: r.kcal, points: r.points, zoneSecs: r.zoneSecs }))
+      };
+      Local.write(db);
+      return { ok: true, id: p.id };
+    },
+    remove(id) { const db = Local.read(); delete db.sessions[id]; Local.write(db); return { ok: true }; },
+    athletes() {
+      const by = new Map();
+      for (const s of Object.values(Local.read().sessions)) for (const r of s.results) {
+        let a = by.get(r.id);
+        if (!a) by.set(r.id, a = { id: r.id, name: r.name, age: r.age, weight: r.weight, sex: r.sex, sessions: 0, lastAt: 0 });
+        a.sessions++;
+        if (s.startedAt >= a.lastAt) Object.assign(a, { lastAt: s.startedAt, name: r.name, age: r.age, weight: r.weight, sex: r.sex });
+      }
+      return [...by.values()].sort((a, b) => b.lastAt - a.lastAt || String(a.name).localeCompare(String(b.name), 'he'));
+    },
+    history(id) {
+      const rows = [];
+      for (const s of Object.values(Local.read().sessions)) {
+        const r = s.results.find(x => x.id === id);
+        if (r) rows.push({ sessionId: s.id, startedAt: s.startedAt, durationS: s.durationS, room: s.room, maxHr: r.maxHr, avgHr: r.avgHr, peakHr: r.peakHr, kcal: r.kcal, points: r.points, zoneSecs: r.zoneSecs, who: r });
+      }
+      rows.sort((a, b) => b.startedAt - a.startedAt);
+      if (!rows.length) return { athlete: null, sessions: [] };
+      const w = rows[0].who;
+      return { athlete: { id, name: w.name, age: w.age, weight: w.weight, sex: w.sex }, sessions: rows.slice(0, 300).map(({ who, ...s }) => s) };
+    },
+    removeAthlete(id) {
+      const db = Local.read();
+      for (const k of Object.keys(db.sessions)) {
+        db.sessions[k].results = db.sessions[k].results.filter(r => r.id !== id);
+        if (!db.sessions[k].results.length) delete db.sessions[k];
+      }
+      Local.write(db);
+      return { ok: true };
+    }
   };
 
-  /* Is there a studio server behind this page? Without one (a static copy of the site) workouts are not
-     saved and the logbook is hidden, instead of failing every minute. */
+  // Relative URLs, so the board works from a sub-folder (a copy of the site under /fitness/) and never
+  // talks to another application's /api at the root of the domain.
+  const local = () => HR.Api.available === false;       // no studio server behind this page: the logbook is in the browser
+  const later = fn => new Promise(resolve => resolve(fn()));   // answers in the same shape as the server's
+  HR.Api = {
+    available: null,       // null until checked; false on a static copy of the site, which has no server behind it
+    saveSession: payload => (local() ? later(() => Local.save(payload)) : call('POST', 'api/sessions', payload)),
+    removeSession: id => (local() ? later(() => Local.remove(id)) : call('DELETE', 'api/sessions/' + encodeURIComponent(id))),
+    athletes: () => (local() ? later(() => Local.athletes()) : call('GET', 'api/athletes')),
+    history: id => (local() ? later(() => Local.history(id)) : call('GET', 'api/athletes/' + encodeURIComponent(id) + '/history')),
+    removeAthlete: id => (local() ? later(() => Local.removeAthlete(id)) : call('DELETE', 'api/athletes/' + encodeURIComponent(id)))
+  };
+
+  /* Is there a studio server behind this page? Without one (a static copy of the site) the logbook is kept in
+     this browser instead, instead of failing every minute. */
   // A copy published inside another site sets window.HR_NO_API before this file: nothing to ask there.
   (async () => {
     if (window.HR_NO_API) HR.Api.available = false;
@@ -73,6 +135,7 @@
     setMsg('טוען…');
     $('#hiBody').hidden = true;
     if (!dlg.open) dlg.showModal();
+    $('#hiLocal').hidden = HR.Api.available !== false;
     let list;
     try {
       list = await HR.Api.athletes();

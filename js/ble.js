@@ -120,7 +120,21 @@
       this.char.addEventListener('characteristicvaluechanged', this._handler);
       await this.char.startNotifications();
       this.last = performance.now();
+      this._watch();
       if (!this.device.name && !this.gattName) await this._readName(server);
+    }
+
+    /** A link that still says "connected" but delivers nothing for a long while (a watch that fell asleep without
+        saying goodbye) is cut and reconnected, instead of waiting for the radio to notice by itself. */
+    _watch() {
+      if (this._wd) return;
+      this._wd = setInterval(() => {
+        if (this.manual || !this.device || this._retrying || !this.connected) return;
+        if (performance.now() - this.last > 25000) {
+          HR.log(this.name + ': אין נתונים כבר 25 שניות, מחבר מחדש');
+          try { this.device.gatt.disconnect(); } catch (e) { /* already gone */ }
+        }
+      }, 5000);
     }
 
     /** Phones that broadcast heart rate often hide their name in the advertisement but still
@@ -139,18 +153,19 @@
 
     /** The link dropped by itself (out of range, watch asleep, a hiccup in the radio): keep trying to get it
      *  back for as long as the watch is on the board. It only stops when the watch is disconnected on purpose,
-     *  so a watch that was away for a minute comes back by itself. The pauses grow (up to 20 s), and each try
-     *  has a time limit and is cancelled when it passes, so tries never pile up on the computer's Bluetooth. */
+     *  so a watch that was away for a minute comes back by itself. The pauses grow (up to 6 s: a longer pause
+     *  is time lost when the watch comes back), and each try has a time limit and is cancelled when it passes,
+     *  so tries never pile up on the computer's Bluetooth. */
     async _lost() {
       if (this._retrying) return;
       this._retrying = true;
       this.onState('reconnecting', { name: this.name });
-      let pause = 1500;
+      let pause = 1000;
       while (!this.manual && this.device) {
         await sleep(pause);
         if (this.manual || !this.device) break;
         try {
-          await this._openWithin(12000);
+          await this._openWithin(10000);
           this._retrying = false;
           this.onState('connected', { name: this.name, again: true });
           return;
@@ -165,7 +180,7 @@
           }
           try { this.device.gatt.disconnect(); } catch (x) { /* nothing to cancel */ }
         }
-        pause = Math.min(20000, Math.round(pause * 1.6));
+        pause = Math.min(6000, Math.round(pause * 1.5));
       }
       this._retrying = false;
     }
@@ -179,6 +194,7 @@
     }
 
     _cleanup() {
+      clearInterval(this._wd); this._wd = null;
       if (this.char) { try { this.char.removeEventListener('characteristicvaluechanged', this._handler); } catch (e) { /* ignore */ } }
       if (this.device) this.device.removeEventListener('gattserverdisconnected', this._gone);
       this.char = null; this.device = null;

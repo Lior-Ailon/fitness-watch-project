@@ -224,7 +224,7 @@
         ['אחוז מהמקסימום', Math.round(u.pct) + '%', u.zone.color],
         ['אזור', u.zone.tag || 'מנוחה', u.zone.color],
         ['דופק ממוצע', this.session.avgOf(u), null],
-        ['קלוריות', fmtInt(u.kcal), null],
+        ['קלוריות (הערכה)', fmtInt(u.kcal), null],
         ['נקודות מאמץ', Math.floor(u.points), null]
       ];
       $('#dStats').innerHTML = stats.map(([k, v, c]) =>

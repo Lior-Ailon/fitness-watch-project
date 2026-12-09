@@ -22,7 +22,7 @@
       </div>
       <div class="kpi">
         <svg class="ico" viewBox="0 0 48 48" aria-hidden="true"><path d="M24 4c1 8 10 12 10 24a10 10 0 0 1-20 0c0-5 3-8 5-11 1 4 3 5 4 5 1-6-1-11 1-18z" fill="currentColor"/></svg>
-        <div><b id="kcalTotal" class="num">0</b><span>קלוריות (סה"כ)</span></div>
+        <div><b id="kcalTotal" class="num">0</b><span>קלוריות (סה"כ, הערכה)</span></div>
       </div>
 
       <div class="title">
@@ -30,6 +30,7 @@
         <h1><i class="live-dot" aria-hidden="true"></i>LIVE WORKOUT</h1>
         <span id="modeChip" class="mode-chip" hidden>הדגמה</span>
         <button type="button" id="roomChip" class="room-chip" data-only="live" title="החלפת חדר"><small>חדר</small><b id="roomChipText"></b></button>
+        <div id="roomTabs" class="room-tabs" data-only="live" role="group" aria-label="חדרים" hidden></div>
         <svg class="ecg r" viewBox="0 0 120 40" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path pathLength="100" d="M0 22h34l6-14 8 30 7-24 5 8h60"/></svg>
       </div>
 
@@ -71,6 +72,7 @@
           דירוג בזמן אמת
         </h2>
         <ol id="board"></ol>
+        <p class="board-how">נקודות מאמץ: כל דקה באזור Z1 שווה נקודה, Z2 שתיים, Z3 שלוש, Z4 ארבע ו-Z5 חמש. האזור נקבע לפי הדופק המקסימלי של כל מתאמן (220 פחות גיל).</p>
         <p id="boardEmpty" class="board-empty" hidden>הדירוג יופיע כשיתחבר השעון הראשון</p>
       </aside>
     </main>
@@ -112,6 +114,7 @@
       <span id="sumMeta" class="s-meta"></span>
       <div class="s-actions">
         <span id="sumSave" class="s-save" role="status" aria-live="polite"></span>
+        <button type="button" id="btnSumRooms" class="pill-btn" data-only="live">חדר אחר</button>
         <button type="button" id="btnBack" class="pill-btn">חזרה ללוח</button>
         <button type="button" id="btnNew" class="pill-btn solid">אימון חדש</button>
       </div>
@@ -152,8 +155,14 @@
       <label class="field"><span>שם המתאמן</span><input type="text" id="dNameIn" maxlength="24" dir="auto" list="dPeople" autocomplete="off"></label>
       <datalist id="dPeople"></datalist>
       <label class="field"><span>חדר</span><select id="dRoom"></select></label>
+    </div>
+    <div class="d-edit d-prof" data-only="live">
+      <label class="field"><span>גיל</span><input type="number" id="dAge" min="10" max="95" inputmode="numeric"></label>
+      <label class="field"><span>משקל (ק"ג)</span><input type="number" id="dWeight" min="30" max="200" inputmode="numeric"></label>
+      <label class="field"><span>מין</span><select id="dSex"><option value="f">נקבה</option><option value="m">זכר</option></select></label>
       <button type="button" class="primary" id="dSave">שמירה</button>
     </div>
+    <p class="hint d-prof-note" data-only="live">הקלוריות והאזורים מחושבים מהדופק, הגיל, המשקל והמין, ולכן הפרטים צריכים להיות נכונים. מתאמן שנוסף אוטומטית מתחיל בגיל 30 ובמשקל 70. אחרי השמירה החישוב ממשיך עם הפרטים החדשים.</p>
     <div class="d-stats" id="dStats"></div>
     <div class="d-chart">
       <canvas id="dChart" aria-label="גרף דופק של 10 הדקות האחרונות" role="img"></canvas>
@@ -170,6 +179,7 @@
       </button>
     </form>
     <p id="hiMsg" class="hi-msg" role="status" hidden></p>
+    <p id="hiLocal" class="hint" hidden>אין כאן שרת של הסטודיו, ולכן היומן נשמר בדפדפן הזה, במחשב הזה בלבד. כדי שיהיה אחד לכל המחשבים ויישמר גם אם מנקים את הדפדפן, מפעילים את השרת (start_server.bat) ופותחים את הלוח מ-http://localhost:5173.</p>
     <div id="hiBody" hidden>
       <div class="hi-who">
         <select id="hiWho" aria-label="מתאמן"></select>
@@ -249,7 +259,7 @@
         <button type="button" id="btnAddPerson" class="ghost add-btn">הוספת מתאמן</button>
 
         <h3 class="rm-h">חדרים</h3>
-        <p class="hint">לפני כל אימון בוחרים באיזה חדר הוא מתקיים. החדר נשמר עם האימון, וביומן אפשר להשוות בין אימונים באותו חדר.</p>
+        <p class="hint">לפני כל אימון בוחרים באיזה חדר הוא מתקיים. כמה חדרים יכולים להתאמן במקביל על אותו מחשב. החדר נשמר עם האימון, וביומן אפשר להשוות בין אימונים באותו חדר.</p>
         <div id="roomsEditor" class="rooms-editor"></div>
         <button type="button" id="btnAddRoom" class="ghost add-btn">הוספת חדר</button>
       </div>
@@ -362,7 +372,7 @@
     <form method="dialog" class="s-form">
       <h2 id="rmTitle">באיזה חדר האימון?</h2>
       <div id="rmList" class="rm-list" role="group" aria-labelledby="rmTitle"></div>
-      <p class="hint">אפשר להוסיף חדרים ולשנות שמות בהגדרות.</p>
+      <p class="hint">כמה חדרים יכולים להתאמן במקביל, וכל חדר הוא אימון נפרד. אפשר להוסיף חדרים ולשנות שמות בהגדרות.</p>
       <div class="s-btns"><button class="ghost" value="cancel">סגירה</button></div>
     </form>
   </dialog>
@@ -419,8 +429,16 @@
       <div><dt>HeartCast ו-Apple Watch</dt><dd>השעון משדר דופק רק בזמן אימון שהאפליקציה עצמה הפעילה בשעון. שעון Apple מריץ אימון אחד בכל רגע, ולכן לא מפעילים אימון נוסף בשעון. בוחרים את סוג האימון בתוך HeartCast ומתחילים משם.</dd></div>
       <div><dt>השעון מראה דופק, והלוח לא קולט</dt><dd>הלוח קולט רק מכשיר שמשדר דופק בתקן Bluetooth (Heart Rate). שעון או צמיד שמציג דופק על המסך ומסתנכרן רק עם אפליקציה משלו בטלפון לא משדר כך. לפני קנייה בודקים שכתוב "שידור דופק" (HR Broadcast / Heart Rate Profile), או בוחרים רצועת דופק Bluetooth.</dd></div>
       <div><dt>אותו אייפון מופיע פעמיים ברשימה</dt><dd>שורה אחת היא השידור של האפליקציה (למשל HeartCast), ושורה "iPhone - מותאם" היא טלפון שהותאם למחשב בעבר. אפשר להסיר את ההתאמה בהגדרות ה-Bluetooth של המחשב. מכשיר שכבר מחובר ללוח לא יחובר פעם שנייה. מכשירים עם מספר בשם (כמו H1_91333) גם יוסתרו מהרשימה אחרי שחוברו; טלפונים עם אותו שם אפליקציה אי אפשר להסתיר בלי להסתיר גם את האחרים.</dd></div>
+      <div><dt>הקלוריות בלוח שונות מהשעון</dt><dd>הלוח מעריך קלוריות מהדופק בנוסחה אחת לכולם, והשעון משתמש בחישוב משלו. כדי להתקרב: לוחצים על הכרטיס ומעדכנים גיל, משקל ומין. ראו "איך מחשבים נקודות וקלוריות" למטה.</dd></div>
+      <div><dt>ניתוקים באמצע האימון</dt><dd>הלוח מנסה לחבר מחדש כל כמה שניות ומתריע אחרי 25 שניות בלי נתונים. כל ניתוק נרשם ביומן התקלות עם השעה, וכך אפשר לראות אם הוא חוזר באותו שעון, באותו חדר או באותה שעה. הסיבות הנפוצות: מרחק או קיר בין השעון למחשב, מחשב עם הרבה חיבורי Bluetooth (מעל 7-8 שעונים כדאי מתאם USB חיצוני), Wi-Fi של 2.4GHz, ושעון שנכנס לחיסכון באנרגיה.</dd></div>
       <div><dt>רשימת המכשירים לא נפתחת</dt><dd>אם היא לא נפתחת אחרי כמה ניסיונות, מכבים ומדליקים Bluetooth במחשב, או סוגרים לשוניות אחרות שמחוברות ל-Bluetooth. אם לא עוזר, מרעננים את הדף.</dd></div>
     </dl>
+    <h3>כמה חדרים במקביל</h3>
+    <p class="hint">כל חדר הוא אימון נפרד, עם שעון משלו, סיכום משלו ורשומה משלו ביומן. כשיותר מחדר אחד פעיל מופיעות למעלה לשוניות, ובהן גם "כל החדרים". מי שמגיע עולה לחדר שבו התאמן בפעם הקודמת אם מתקיים בו אימון עכשיו, ואחרת לחדר שמוצג על המסך. להעברה לחדר אחר לוחצים על הכרטיס ובוחרים חדר. "אימון חדש", "איפוס" ו"סיום אימון" פועלים רק על החדר שמוצג.</p>
+    <p class="hint">המחשב צריך לקלוט את כל השעונים, ולכן כל החדרים צריכים להיות בטווח ה-Bluetooth שלו.</p>
+    <h3>איך מחשבים נקודות וקלוריות</h3>
+    <p class="hint"><b>נקודות מאמץ:</b> לכל דקה באימון יש ערך לפי האזור שבו הדופק נמצא: Z1 = 1, Z2 = 2, Z3 = 3, Z4 = 4, Z5 = 5, ומתחת ל-50% מהדופק המקסימלי אפס. הדירוג הוא סכום הנקודות. האזור נקבע לפי הדופק המקסימלי של כל מתאמן (220 פחות גיל), ולכן אפשר להשוות בין גילאים שונים.</p>
+    <p class="hint"><b>קלוריות:</b> הערכה שמחושבת מהדופק, הגיל, המשקל והמין (נוסחה מקובלת, Keytel). שעון חכם מחשב בדרך אחרת, עם נתונים נוספים כמו VO2max ודופק מנוחה, ולכן המספרים לא יצאו זהים אף פעם. הפער קטן יותר כשהגיל, המשקל והמין של המתאמן נכונים: לוחצים על הכרטיס שלו ומעדכנים. ניתוק של עד שתי דקות נספר לפי הדופק האחרון, כדי שלא יחסרו דקות.</p>
     <h3>חיבור אוטומטי</h3>
     <p class="hint">כשהכפתור "אוטומטי: פעיל", שעון שמודלק בסביבה עולה ללוח מעצמו, עם השם מהפעם הקודמת. שעון חדש מופיע בשם "שעון 7", ולוחצים על הכרטיס שלו כדי לרשום שם או לבחור חדר. יש שתי דרכים:</p>
     <p class="hint"><b>הגשר המקומי (מומלץ):</b> מפעילים במחשב של הסטודיו את start_server.bat ואת start_bridge.bat, ופותחים את הלוח בכתובת http://localhost:5173. כך מזוהה כל שעון שמשדר, גם אם לא חובר מעולם.</p>

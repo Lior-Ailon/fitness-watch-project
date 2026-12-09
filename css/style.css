@@ -51,7 +51,6 @@ button { font: inherit; color: inherit; }
 body[data-mode="live"] [data-only="demo"],
 body[data-mode="demo"] [data-only="live"] { display: none !important; }
 /* No studio server behind this page (a static copy): there is no logbook to open. */
-body[data-api="off"] #btnHistory, body[data-api="off"] #dHistory { display: none !important; }
 /* Studio bracelets only exist when the studio owns the bracelets. */
 body:not([data-equip="studio"]) [data-equip-only="studio"] { display: none !important; }
 
@@ -737,6 +736,10 @@ dialog.hist#bracelets { width: min(56rem, 94vw); }
 .check input { width: 1.15rem; height: 1.15rem; accent-color: var(--paper); }
 .d-edit { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto; align-items: end; gap: .8rem; margin-block-end: 1.1rem; }
 .d-edit input, .d-edit select { width: 100%; }
+.d-edit:not(.d-prof) { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.d-prof { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; margin-block-start: -.4rem; }
+.d-prof-note { margin: -.5rem 0 1.1rem; }
+.board-how { margin: .5rem 0 0; padding-block-start: .6rem; font-size: .82rem; line-height: 1.35; color: var(--ink-dim); direction: rtl; text-align: start; border-block-start: 1px solid var(--line); }
 
 /* watches from before: who arrived today */
 .pv-find { padding: .55rem .8rem; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong); border-radius: .8rem; }
@@ -853,6 +856,23 @@ dialog.checkin[open] { display: flex; }
 .rm-btn:hover { background: rgb(255 255 255 / .12); }
 .rm-btn:active { transform: scale(.98); }
 .rm-btn[aria-pressed="true"] { color: var(--on-paper); background: linear-gradient(180deg, #fff, #dde2ff); border-color: transparent; }
+.rm-btn small { display: block; margin-block-start: .2rem; font-size: .9rem; font-weight: 600; opacity: .7; }
+/* Several rooms training at once: the header holds a tab for each, under a smaller title. */
+.room-tabs { direction: rtl; display: flex; flex-wrap: wrap; justify-content: center; gap: .4rem; }
+.room-tab {
+  display: flex; align-items: baseline; gap: .45rem; padding: .3rem .95rem; font: inherit; font-size: 1.1rem; white-space: nowrap; cursor: pointer;
+  color: var(--ink); background: rgb(255 255 255 / .07); border: 1px solid rgb(255 255 255 / .16); border-radius: 99px;
+}
+.room-tab b { font-weight: 800; }
+.room-tab small { font-size: .78em; font-weight: 600; opacity: .72; }
+.room-tab:hover { background: rgb(255 255 255 / .13); }
+.room-tab[aria-pressed="true"] { color: var(--on-paper); background: linear-gradient(180deg, #fff, #dde2ff); border-color: transparent; }
+.bar:has(.room-tabs:not([hidden])) .title { flex-direction: column; gap: .45rem; padding: .45rem .6rem; }
+.bar:has(.room-tabs:not([hidden])) .title h1 { font-size: 2rem; }
+.bar:has(.room-tabs:not([hidden])) .ecg { display: none; }
+.bar:has(.room-tabs:not([hidden])) .kpi { gap: .6rem; padding-inline: 1rem; }
+/* Ending, resetting and starting over belong to one room, not to the view of all of them. */
+body[data-all="1"] :is(#btnNewLive, #btnReset, #btnEnd) { display: none !important; }
 .rm-h { margin-block-start: 1.2rem; }
 .rooms-editor { display: grid; gap: .5rem; max-width: 30rem; }
 .rm-edit { display: flex; gap: .5rem; }
