@@ -37,7 +37,7 @@
       const db = Local.read();
       db.sessions[p.id] = {
         id: p.id, startedAt: p.startedAt, durationS: p.durationS, room: p.room || '',
-        results: p.results.map(r => ({ id: r.id, name: r.name, age: r.age, weight: r.weight, sex: r.sex, maxHr: r.maxHr, avgHr: r.avgHr, peakHr: r.peakHr, kcal: r.kcal, points: r.points, zoneSecs: r.zoneSecs }))
+        results: p.results.map(r => ({ id: r.id, name: r.name, watch: String(r.watch || '').slice(0, 40), age: r.age, weight: r.weight, sex: r.sex, maxHr: r.maxHr, avgHr: r.avgHr, peakHr: r.peakHr, kcal: r.kcal, points: r.points, zoneSecs: r.zoneSecs }))
       };
       Local.write(db);
       return { ok: true, id: p.id };
@@ -57,7 +57,7 @@
       const rows = [];
       for (const s of Object.values(Local.read().sessions)) {
         const r = s.results.find(x => x.id === id);
-        if (r) rows.push({ sessionId: s.id, startedAt: s.startedAt, durationS: s.durationS, room: s.room, maxHr: r.maxHr, avgHr: r.avgHr, peakHr: r.peakHr, kcal: r.kcal, points: r.points, zoneSecs: r.zoneSecs, who: r });
+        if (r) rows.push({ sessionId: s.id, startedAt: s.startedAt, durationS: s.durationS, room: s.room, watch: r.watch || '', maxHr: r.maxHr, avgHr: r.avgHr, peakHr: r.peakHr, kcal: r.kcal, points: r.points, zoneSecs: r.zoneSecs, who: r });
       }
       rows.sort((a, b) => b.startedAt - a.startedAt);
       if (!rows.length) return { athlete: null, sessions: [] };
@@ -219,6 +219,7 @@
 
       tr.append(date,
         el('td', '', s.room || '·'),
+        el('td', 'hi-watch', s.watch || '·'),
         el('td', 'num', fmtTime(s.durationS)),
         el('td', 'num hi-key', String(a)),
         el('td', 'num', String(s.avgHr)),

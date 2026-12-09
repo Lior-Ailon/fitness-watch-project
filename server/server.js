@@ -56,6 +56,11 @@ if (!db.prepare('PRAGMA table_info(sessions)').all().some(c => c.name === 'room'
   db.exec("ALTER TABLE sessions ADD COLUMN room TEXT NOT NULL DEFAULT ''");
 }
 
+// The watch that measured the trainee in that workout (one watch can belong to different trainees on different days).
+if (!db.prepare('PRAGMA table_info(results)').all().some(c => c.name === 'watch')) {
+  db.exec("ALTER TABLE results ADD COLUMN watch TEXT NOT NULL DEFAULT ''");
+}
+
 const q = {
   upsertAthlete: db.prepare(`
     INSERT INTO athletes (id, name, age, weight, sex, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -67,7 +72,7 @@ const q = {
   clearResults: db.prepare('DELETE FROM results WHERE session_id = ?'),
   insertResult: db.prepare(`
     INSERT INTO results (session_id, athlete_id, name, age, weight, sex, max_hr, avg_hr, peak_hr, kcal, points,
-      z0, z1, z2, z3, z4, z5, series) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      z0, z1, z2, z3, z4, z5, series, watch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
   athletes: db.prepare(`
     SELECT a.id, a.name, a.age, a.weight, a.sex, COUNT(r.session_id) AS sessions, MAX(s.started_at) AS lastAt
     FROM athletes a
@@ -77,7 +82,7 @@ const q = {
   athlete: db.prepare('SELECT id, name, age, weight, sex FROM athletes WHERE id = ?'),
   history: db.prepare(`
     SELECT s.id AS sessionId, s.started_at AS startedAt, s.duration_s AS durationS, s.room AS room,
-           r.max_hr AS maxHr, r.avg_hr AS avgHr, r.peak_hr AS peakHr, r.kcal, r.points,
+           r.watch AS watch, r.max_hr AS maxHr, r.avg_hr AS avgHr, r.peak_hr AS peakHr, r.kcal, r.points,
            r.z0, r.z1, r.z2, r.z3, r.z4, r.z5
     FROM results r JOIN sessions s ON s.id = r.session_id
     WHERE r.athlete_id = ? ORDER BY s.started_at DESC LIMIT 300`),
@@ -113,7 +118,7 @@ function saveSession(body) {
         Math.round(num(r.maxHr, 0, 255)), Math.round(num(r.avgHr, 0, 255)), Math.round(num(r.peakHr, 0, 255)),
         num(r.kcal, 0, 20000), num(r.points, 0, 100000),
         ...[0, 1, 2, 3, 4, 5].map(i => num(z[i], 0, 86400)),
-        JSON.stringify(series)
+        JSON.stringify(series), str(r.watch, 40)
       );
     }
     db.exec('COMMIT');
@@ -173,7 +178,7 @@ async function api(req, res, url) {
         return send(res, 200, {
           athlete: a,
           sessions: q.history.all(parts[1]).map(r => ({
-            sessionId: r.sessionId, startedAt: r.startedAt, durationS: r.durationS, room: r.room, maxHr: r.maxHr,
+            sessionId: r.sessionId, startedAt: r.startedAt, durationS: r.durationS, room: r.room, watch: r.watch, maxHr: r.maxHr,
             avgHr: r.avgHr, peakHr: r.peakHr, kcal: r.kcal, points: r.points,
             zoneSecs: [r.z0, r.z1, r.z2, r.z3, r.z4, r.z5]
           }))

@@ -43,6 +43,10 @@
   /** A name the studio gave to a watch (by its Bluetooth id), shown in place of the name it broadcasts, e.g. "H1_91333". */
   let watchNames = saved.watchNames && typeof saved.watchNames === 'object' ? { ...saved.watchNames } : {};
   const shownName = (id, raw) => watchNames[id] || raw;
+  /** Locked watches, by device id: the settings of the trainee who wears one (name, room, age, weight, sex, the
+      watch's own name) cannot be changed until it is unlocked. For a private watch that must stay as it is. */
+  let locks = saved.locks && typeof saved.locks === 'object' ? { ...saved.locks } : {};
+  const isLocked = id => !!(id && locks[id]);
   // 'live' = real watches only. 'demo' = the simulated class, kept as a showcase.
   const devDemo = params.get('n') || params.get('speed') || params.get('summary');
   let mode = params.get('mode') || (devDemo ? 'demo' : saved.mode) || 'live';
@@ -66,7 +70,7 @@
   let auto = saved.auto !== false;
   let bridgeOpt = !!saved.bridgeOpt || params.get('bridge') === '1';
   const useBridge = () => isLocal || bridgeOpt;
-  function persist() { store.save({ roster, people, speed, layout, mode, equip, bracelets, kinds, watchNames, rooms, roomId, showAll, auto, bridgeOpt }); }
+  function persist() { store.save({ roster, people, speed, layout, mode, equip, bracelets, kinds, watchNames, locks, rooms, roomId, showAll, auto, bridgeOpt }); }
 
   /* ---------- one workout per room ----------
      Several rooms can be training at once on one computer. Every room has a workout of its own: its clock,
@@ -302,6 +306,7 @@
     return b;
   }
   const ownerOfDevice = id => people.find(p => p.deviceId === id) || null;
+  const personLocked = p => !!(p && isLocked(p.deviceId));
   /** A watch belongs to a trainee and stays hers; a bracelet belongs to the studio. */
   const kindOf = id => kinds[id] || (braceletOf(id) ? 'bracelet' : ownerOfDevice(id) ? 'watch' : (studio() ? 'bracelet' : 'watch'));
   // On a tile: the bracelet number, or the name of the watch, to tell devices apart.
@@ -310,7 +315,7 @@
     if (mode !== 'live') return '';
     const w = watchOf(userId), seat = showAll ? seatOf(userId) : null;
     const number = w && (kindOf(w.id) === 'bracelet' || w.id.startsWith('bridge:')) ? labelOf(w.id) : '';
-    const device = !w ? '' : watchNames[w.id] || (number ? showLabel(number) : w.name);   // a name the studio gave comes first
+    const device = !w ? '' : (isLocked(w.id) ? '🔒 ' : '') + (watchNames[w.id] || (number ? showLabel(number) : w.name));   // a name the studio gave comes first
     return [seat && nameOfRoom(seat.room), device].filter(Boolean).join(' · ');
   };
 
@@ -392,7 +397,7 @@
     const s = b.session;
     const results = s.users.filter(u => u.n > 0).map(u => ({
       id: u.id, name: u.name, age: u.ageAtStart, weight: u.weight, sex: u.sex, maxHr: u.maxHr,
-      avgHr: s.avgOf(u), peakHr: u.peak, kcal: u.kcal, points: u.points,
+      watch: u.watch || '', avgHr: s.avgOf(u), peakHr: u.peak, kcal: u.kcal, points: u.points,
       zoneSecs: u.zoneSecs.map(v => Math.round(v * 10) / 10), series: thin(u.history)
     }));
     return results.length ? { id: b.key, startedAt: b.start, durationS: Math.round(s.elapsed), room: nameOfRoom(b.room), results } : null;
@@ -611,6 +616,8 @@
       if (gap > 4 && gap <= 120) b.session.fill(u.id, gap);
     }
     b.session.push(w.userId, bpm, dt);
+    const used = b.session.byId(w.userId);
+    if (used) used.watch = watchNames[w.id] || (kindOf(w.id) === 'bracelet' ? showLabel(labelOf(w.id)) : w.name);   // which watch measured her
     ui.requestUpdate();
   }
 
@@ -1250,6 +1257,21 @@
     persist(); renderAuto(); autoTick();
   });
 
+  /** The lock button of the tile's window, and the fields it closes. Only a trainee's own watch can be locked. */
+  function applyDetailLock(id) {
+    const w = watchOf(id), can = !!w && kindOf(w.id) === 'watch', on = can && isLocked(w.id);
+    $('#dLock').hidden = !can;
+    $('#dLock').textContent = on ? '🔒 ביטול נעילה' : '🔓 נעילת הגדרות';
+    $('#dLockNote').hidden = !on;
+    for (const el of document.querySelectorAll('#detail .d-edit :is(input, select, button)')) el.disabled = on;
+  }
+  $('#dLock').addEventListener('click', () => {
+    const id = ui.openId, w = id && watchOf(id);
+    if (!w) return;
+    if (locks[w.id]) delete locks[w.id]; else locks[w.id] = true;
+    persist(); applyDetailLock(id); refillPeople(); ui.update();
+  });
+
   /** Give a watch a name of the studio's own (empty = back to the name it broadcasts). */
   function setWatchName(id, name) {
     name = String(name || '').trim().slice(0, 24);
@@ -1269,6 +1291,7 @@
     $('#dWatchWrap').hidden = !wt;
     $('#dWatchName').value = wt ? shownName(wt.id, wt.name) : '';
     $('#dWatchName').placeholder = wt ? wt.name : '';
+    applyDetailLock(id);
     const names = $('#dPeople'); names.innerHTML = '';
     for (const x of people) if (x.id !== id && !x.guestOf && !watchOf(x.id)) { const o = document.createElement('option'); o.value = x.name; names.appendChild(o); }
     const sel = $('#dRoom'); sel.innerHTML = '';
@@ -1284,6 +1307,7 @@
   function renameTrainee(fromId, name) {
     const from = people.find(p => p.id === fromId);
     if (!from || (!from.guestOf && from.name === name)) return;
+    if (personLocked(from)) { flash('השעון נעול. מבטלים את הנעילה כדי לשנות', 'error', 5000); return false; }
     const w = watchOf(fromId);
     const target = people.find(p => p.id !== fromId && !p.guestOf && p.name.trim() === name);
     if (!target) {
@@ -1292,6 +1316,7 @@
       if (w && kindOf(w.id) === 'bracelet' && braceletOf(w.id)) braceletOf(w.id).lastUserId = from.id;
     } else {
       if (watchOf(target.id)) { flash(target.name + ' כבר מחובר לשעון אחר', 'error', 6000); return false; }
+      if (personLocked(target)) { flash(target.name + ' משויך לשעון נעול', 'error', 6000); return false; }
       if (w) {
         w.userId = target.id;
         if (kindOf(w.id) === 'watch') {
@@ -1315,6 +1340,7 @@
     const id = ui.openId, name = $('#dNameIn').value.trim(), room = $('#dRoom').value;
     $('#detail').close();
     if (!id) return;
+    if (personLocked(people.find(x => x.id === id)) || isLocked((watchOf(id) || {}).id)) return;   // locked: nothing changes
     const wt = watchOf(id);                             // the name of the watch, before the trainee may change
     if (wt) {
       const v = $('#dWatchName').value.trim();
@@ -1634,6 +1660,12 @@
       const w = watchOf(id);
       return w && { name: kindOf(w.id) === 'bracelet' ? labelOf(w.id) + ' · ' + shownName(w.id, w.name) : shownName(w.id, w.name), state: w.state };
     }, studio());
+    for (const tr of document.querySelectorAll('#peopleTable tbody tr')) {
+      if (!personLocked(people.find(x => x.id === tr.dataset.id))) continue;
+      tr.classList.add('locked');
+      tr.title = 'השעון נעול. מבטלים את הנעילה בחלון של הכרטיס';
+      for (const el of tr.querySelectorAll('input, select, .w-del')) el.disabled = true;
+    }
   }
 
   /* ---------- studio bracelets: who wears which one ---------- */
@@ -1793,6 +1825,7 @@
     else if (act === 'unwatch') { const w = watchOf(id); if (w) { ignoreWatch(w); dropWatch(w.id); flash(w.name + ' נותק', '', 4000); syncLive(); } }
     else if (act === 'remove') {
       const p = people.find(x => x.id === id);
+      if (personLocked(p)) { flash('השעון של ' + p.name + ' נעול. מבטלים את הנעילה כדי להסיר', 'error', 5000); return; }
       if (!p || !confirm('להסיר את ' + p.name + ' מהלוח?')) return;
       const w = watchOf(id); if (w) { ignoreWatch(w); dropWatch(w.id); }
       people = people.filter(x => x.id !== id);

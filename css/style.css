@@ -739,6 +739,9 @@ dialog.hist#bracelets { width: min(56rem, 94vw); }
 .d-edit:not(.d-prof) { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); }
 .d-prof { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; margin-block-start: -.4rem; }
 .d-prof-note { margin: -.5rem 0 1.1rem; }
+.d-lock-note { margin: 0 0 1rem; padding: .6rem .9rem; color: var(--z4); background: rgb(255 194 31 / .08); border: 1px solid rgb(255 194 31 / .3); border-radius: .9rem; }
+.d-edit :disabled { opacity: .55; cursor: not-allowed; }
+#peopleTable tr.locked { opacity: .65; }
 .board-how { margin: .5rem 0 0; padding-block-start: .6rem; font-size: .82rem; line-height: 1.35; color: var(--ink-dim); direction: rtl; text-align: start; border-block-start: 1px solid var(--line); }
 
 /* watches from before: who arrived today */
