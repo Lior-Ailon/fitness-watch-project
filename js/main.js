@@ -636,11 +636,11 @@
     ui.requestUpdate();
   }
 
-  /** A watch that can come back with no pairing step (the bridge, or a device Chrome keeps) is let go of when a
-      workout ends. Without that, letting go would mean pairing again from the browser's list at the next workout, so a
-      trainee's own watch stays connected and waits: it joins the next workout by itself with its first heart rate. */
-  const quickBack = () => bridgeSeen || HR.BleSource.canReconnect;
-  const canPark = w => kindOf(w.id) === 'watch' && !quickBack() && !String(w.id).startsWith('bridge:');
+  /** A trainee's own watch is never let go of when a workout ends: only its place in the workout is. Letting go
+      would mean pairing it again from the browser's list (the browser may say it can keep devices and still not keep
+      this one), and a watch that has been released needs a while to broadcast again. It stays connected and waits:
+      it joins the next workout by itself with its first heart rate. A studio bracelet is picked anew each time. */
+  const canPark = w => kindOf(w.id) === 'watch';
   function park(w) { w.waiting = true; if (w.src) w.src.idle = true; }
   function joinParked(w) {
     const p = people.find(x => x.id === w.userId);
@@ -1439,10 +1439,8 @@
     finally { clearTimeout(t); }
   }
   /** The bridge's watches, or null when it is not running. An old single-watch bridge answers with one watch. */
-  let bridgeSeen = false;
   async function bridgeList() {
     const j = await bridgeGet('/devices');
-    bridgeSeen = !!j;
     if (!j) return null;
     if (Array.isArray(j.devices)) return j.devices;
     return [{ id: 'main', name: j.name || 'שעון דרך הגשר', connected: !!j.connected, state: j.connected ? 'connected' : 'idle', bpm: j.bpm, age: j.age, rssi: null, legacy: true }];
