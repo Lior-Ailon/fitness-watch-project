@@ -304,7 +304,7 @@
     let b = braceletOf(id);
     if (!b) {
       const top = bracelets.reduce((m, x) => Math.max(m, parseInt((String(x.label).match(/(\d+)\s*$/) || [])[1], 10) || 0), 0);
-      b = { id, label: String(top + 1), deviceName };
+      b = { id, label: String(top + 1).padStart(2, '0'), deviceName };   // two digits (01, 02 ...): easy to write on the device and to say
       bracelets.push(b);
       persist();
     } else if (b.deviceName !== deviceName) { b.deviceName = deviceName; persist(); }
@@ -1574,7 +1574,8 @@
     // The number stays with this watch from now on: match it to the sticker on the watch.
     r.label.addEventListener('change', () => {
       const b = braceletOf(bridgeId({ id })) || ensureBracelet(bridgeId({ id }), r.dev ? r.dev.name : '');
-      b.label = r.label.value.trim() || b.label;
+      const typed = r.label.value.trim();
+      b.label = /^\d$/.test(typed) ? '0' + typed : typed || b.label;      // 7 -> 07
       persist(); ci.pSig = ''; ciRender(); ui.update();
     });
     return r;
@@ -1686,8 +1687,14 @@
       bridgeMisses = 0;
       for (const w of mine) {
         const d = list.find(x => bridgeId(x) === w.id);
-        if (d && d.connected && d.bpm > 0 && d.age != null && d.age < 5) onBpm(w.id, d.bpm, 1);
-        else if (w.state !== 'lost' && watches.get(w.id)) { w.state = 'lost'; ui.update(); }
+        if (d && d.connected && d.bpm > 0 && d.age != null && d.age < 5) {
+          if (w.state === 'lost') HR.log(shownName(w.id, w.name) + ': חזר אחרי ' + Math.round((Date.now() - (w.lostAt || Date.now())) / 1000) + ' שניות');
+          onBpm(w.id, d.bpm, 1);
+        } else if (w.state !== 'lost' && watches.get(w.id)) {
+          w.state = 'lost'; w.lostAt = Date.now(); w.drops = (w.drops || 0) + 1;
+          HR.log(shownName(w.id, w.name) + ': התנתק מהגשר (פעם ' + w.drops + ')' + (d && d.rssi != null ? ', קליטה ' + d.rssi + ' dBm' : ''));
+          ui.update();
+        }
       }
     }, 1000);
   }
