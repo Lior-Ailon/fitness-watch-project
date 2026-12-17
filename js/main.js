@@ -678,6 +678,21 @@
     const raw = p.deviceRaw !== undefined ? p.deviceRaw : String(p.deviceName || '').replace(/ · [a-z0-9]{4}$/i, '');
     return raw && !/^מכשיר [a-z0-9]{4}$/i.test(raw) ? raw : null;
   };
+  /** The number the studio gave a device ("שעון 4", or a name typed for it); '' when it has none. */
+  const numberOf = id => watchNames[id] || (labelOf(id) ? showLabel(labelOf(id)) : '');
+  /** "שעון 4 (H1_92319)": the browser's list shows only the name the device broadcasts, so both are given. */
+  const withNumber = (id, raw) => { const n = numberOf(id); return n && n !== raw ? n + ' (' + raw + ')' : raw; };
+  /** "שעון 4 = H1_92319, ...": the browser's list cannot show the studio's numbers (it shows only the names the
+      devices broadcast), so this key is shown while it is open. Devices already on the board are left out. */
+  function numberKey() {
+    const raws = new Map();
+    for (const b of bracelets) if (!String(b.id).startsWith('bridge:') && b.deviceName) raws.set(b.id, String(b.deviceName).replace(/ · [a-z0-9]{4}$/i, ''));
+    for (const p of people) { const id = rememberedId(p), raw = rememberedName(p); if (id && raw) raws.set(id, raw); }
+    return [...raws].filter(([id]) => !watches.has(id))
+      .map(([id, raw]) => ({ n: numberOf(id), raw })).filter(x => x.n && x.n !== x.raw)
+      .sort((a, b) => a.n.localeCompare(b.n, 'he', { numeric: true }))
+      .map(x => x.n + ' = ' + x.raw).join(', ');
+  }
   const FLAG_URL = 'chrome://flags/#enable-web-bluetooth-new-permissions-backend';
   /** "H1_91333 (של נועה), ..." for the watches that are on the board already, to skip them in the browser's list. */
   const connectedList = () => [...watches.values()].filter(w => w.userId).map(w => {
@@ -742,7 +757,8 @@
           (bracelet ? ' הצמיד לא נשמר למתאמן: באימון הבא בוחרים מחדש מי עונד אותו.' : '') +
           (!bracelet && p && p.deviceName ? ' בפעם הקודמת הוא היה מחובר לשעון "' + p.deviceName + '".' : '') +
           ' בחלון הבא של הדפדפן בוחרים את השעון שלו מהרשימה. אם יש שם כמה מכשירים, מקרבים את השעון למחשב: ליד המכשיר שלו יופיע סמל עוצמת האות מלא.' +
-          (on ? ' כבר מחוברים, לא לבחור: ' + on + '.' : '');
+          (on ? ' כבר מחוברים, לא לבחור: ' + on + '.' : '') +
+          (numberKey() ? ' ברשימה של הדפדפן מופיע השם שהשעון משדר, לא המספר שלו: ' + numberKey() + '.' : '');
       };
       who.onchange = showNew; showNew();
       dlg.returnValue = '';
@@ -901,7 +917,10 @@
         if (state === 'choosing') {
           const p = people.find(x => x.id === opt.forId);
           const on = connectedList();
-          flash((p ? 'בוחרים את השעון של ' + p.name + ' מהרשימה של הדפדפן' : 'בוחרים את השעון מהרשימה של הדפדפן') + (on ? '. כבר מחוברים: ' + on : ''), 'wait', 0);
+          const key = opt.nameFilter ? '' : numberKey();
+          flash((p ? 'בוחרים את השעון של ' + p.name + ' מהרשימה של הדפדפן' : 'בוחרים את השעון מהרשימה של הדפדפן') +
+            (opt.nameFilter ? '. ברשימה יופיע רק ' + opt.nameFilter : '') +
+            (key ? '. ברשימה מופיע השם שהשעון משדר: ' + key : '') + (on ? '. כבר מחוברים: ' + on : ''), 'wait', 0);
           // If the browser's window never shows (it can hide behind another window), there is a way out after a while.
           stuck = setTimeout(() => flash('החלון של הדפדפן לא נפתח?', 'wait', 0,
             { label: 'ניסיון חוזר', run: () => { connecting = false; connectWatch({ ...opt, quick: false, known: null, nameFilter: null }); } }), 45000);
@@ -961,7 +980,7 @@
     // device goes onto the trainee's tile, its heart rate is shown: it must match the number on her own watch or phone.
     if (opt.forId && !studio() && !opt.known && !opt.nameFilter) {
       const who = people.find(x => x.id === opt.forId);
-      const verdict = await confirmWatch(who, name, () => (performance.now() - lastAt < 4000 ? lastBpm : 0));
+      const verdict = await confirmWatch(who, withNumber(id, name), () => (performance.now() - lastAt < 4000 ? lastBpm : 0));
       if (verdict !== 'ok') {
         src.disconnect();
         if (verdict === 'again') return connectWatchInner(opt);   // back to the browser's list, for the same trainee
@@ -1754,7 +1773,23 @@
     $('#brOk').hidden = live.length === 0;
     const away = bracelets.filter(b => !watches.has(b.id));
     $('#brAway').hidden = away.length === 0;
-    $('#brAway').textContent = away.length ? 'רשומים ולא מחוברים כרגע: ' + away.map(b => b.label).join(', ') : '';
+    // Each number is a button: the browser's list then holds only that device (it is filtered to the name the device
+    // broadcasts, e.g. "H1_92319"), because the list itself can never show the number written on the bracelet.
+    const awayBox = $('#brAway');
+    awayBox.innerHTML = '';
+    if (away.length) {
+      awayBox.append('רשומים ולא מחוברים כרגע (לוחצים על מספר כדי לחבר אותו): ');
+      for (const b of away) {
+        const raw = String(b.deviceName || '').replace(/ · [a-z0-9]{4}$/i, '');
+        const btn = document.createElement('button');
+        btn.type = 'button'; btn.className = 'mini-btn';
+        btn.textContent = b.label;
+        btn.title = raw ? 'בחלון של הדפדפן יופיע בשם ' + raw : 'פותח את הרשימה של הדפדפן';
+        btn.addEventListener('click', () => connectWatch({ deviceFirst: true, quick: false, kind: 'bracelet',
+          nameFilter: /\d{3,}/.test(raw) && !String(b.id).startsWith('bridge:') ? raw : undefined }));
+        awayBox.append(btn, ' ');
+      }
+    }
 
     for (const w of live) {
       const b = braceletOf(w.id) || { label: w.name };
