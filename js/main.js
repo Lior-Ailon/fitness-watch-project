@@ -714,14 +714,20 @@
   function askAssign(deviceName, suggestedId, before) {
     return new Promise(resolve => {
       const dlg = $('#assign'), who = $('#asWho');
-      const free = people.filter(p => !watchOf(p.id) || p.id === suggestedId);
+      // Everyone is listed: a trainee who already has a device on the board can switch (her own watch to a studio
+      // bracelet, or back). The new device replaces the old one. The ones without a device come first.
+      const free = [...people.filter(p => !watchOf(p.id) || p.id === suggestedId), ...people.filter(p => watchOf(p.id) && p.id !== suggestedId)];
       // before = the question comes first ("who is this for?"), then the browser's list of watches opens.
       $('#asTitleA').hidden = !!before; $('#asTitleB').hidden = !before;
       $('#asHint').hidden = !before;
       $('#asOk').textContent = before ? 'המשך לבחירת השעון' : 'שמירה';
       $('#asName').textContent = deviceName || '';
       who.innerHTML = '';
-      for (const p of free) { const o = document.createElement('option'); o.value = p.id; o.textContent = p.name; who.appendChild(o); }
+      for (const p of free) {
+        const o = document.createElement('option'), w = watchOf(p.id);
+        o.value = p.id; o.textContent = p.name + (w && p.id !== suggestedId ? ' (מחובר ל' + shownName(w.id, w.name) + ', יוחלף)' : '');
+        who.appendChild(o);
+      }
       const o = document.createElement('option'); o.value = '__new'; o.textContent = 'מתאמן חדש (רושמים שם)'; who.appendChild(o);
       // The trainee who wore this watch last time is offered first, but the name can always be changed.
       who.value = free.some(p => p.id === suggestedId) ? suggestedId : '__new';
@@ -745,8 +751,9 @@
         // A trainee whose watch was connected before can get it back with one press, without the browser's list.
         const quick = $('#asQuick');
         // Quick = the browser remembers the watch (no list at all), or else the list is filtered to its name (one entry).
-        const direct = !bracelet && !!(p && rememberedId(p) && knownIds.has(rememberedId(p)));   // the browser really has it
-        const byName = !bracelet && !direct && !!rememberedName(p);
+        const onBoard = !!(p && rememberedId(p) && watches.has(rememberedId(p)));                // her watch is connected already
+        const direct = !bracelet && !onBoard && !!(p && rememberedId(p) && knownIds.has(rememberedId(p)));   // the browser really has it
+        const byName = !bracelet && !onBoard && !direct && !!rememberedName(p);
         quick.hidden = !(direct || byName);
         if (!quick.hidden) quick.textContent = (direct ? 'חיבור מהיר: ' : 'חיבור מהיר (בחירה אחת): ') + (p.deviceName || 'השעון הקודם');
         $('#asOk').className = quick.hidden ? 'primary' : 'ghost';
@@ -807,7 +814,7 @@
     const tag = reg ? showLabel(reg.label) : '';
     if (person) {
       const prev = watchOf(person.id);
-      if (prev && prev.id !== devId) dropWatch(prev.id);    // one watch per person
+      if (prev && prev.id !== devId) { ignoreWatch(prev); dropWatch(prev.id); }   // one watch per person; the old one does not rejoin by itself
       if (kind === 'watch') {                               // a personal watch is remembered with its trainee
         person.deviceId = devId; person.deviceName = name;
         person.deviceRaw = (src.device && src.device.name) || '';
@@ -898,9 +905,25 @@
     const w = devId ? watches.get(devId) : null;
     if (!w || w.src !== src) return;
     HR.log(w.name + ': ' + (state === 'reconnecting' ? 'התנתק, מנסה לחבר מחדש' : state === 'disconnected' ? 'נותק' : info && info.again ? 'חזר להתחבר' : state));
-    if (state === 'reconnecting') { w.state = 'lost'; flash(info.name + ' התנתק, מנסה לחבר מחדש', 'wait', 8000); ui.requestUpdate(); }
-    else if (state === 'connected' && info && info.again) { w.state = 'on'; flash(info.name + ' חזר להיות מחובר'); ui.requestUpdate(); }
+    if (state === 'reconnecting') {
+      w.state = 'lost'; flash(info.name + ' התנתק, מנסה לחבר מחדש', 'wait', 8000); ui.requestUpdate();
+      // Some devices can no longer be reached by the old link at all (an iPhone changes its Bluetooth address, a watch
+      // that was away long). Picking it again from the browser's list always works, but the list opens only from a
+      // click, so after a while it is offered as a button. The board keeps trying by itself meanwhile.
+      clearTimeout(w.offerTimer);
+      w.offerTimer = setTimeout(() => {
+        const now = watches.get(devId);
+        if (!now || now !== w || w.state !== 'lost') return;
+        const p = people.find(x => x.id === w.userId);
+        const raw = (src.device && src.device.name) || '';
+        flash(shownName(devId, w.name) + (p ? ' של ' + p.name : '') + ' עדיין לא חזר. אם הוא בחדר ודולק, לוחצים כדי לחבר אותו מחדש', 'error', 0,
+          { label: 'חיבור מחדש', run: () => connectWatch({ forId: w.userId || undefined, deviceFirst: true, quick: false, replace: devId,
+              kind: kindOf(devId), nameFilter: /\d{3,}/.test(raw) ? raw : undefined }) });
+      }, 45000);
+    }
+    else if (state === 'connected' && info && info.again) { clearTimeout(w.offerTimer); w.state = 'on'; flash(info.name + ' חזר להיות מחובר'); ui.requestUpdate(); }
     else if (state === 'disconnected') {
+      clearTimeout(w.offerTimer);
       watches.delete(devId);
       if (!info || !info.manual) flash(((info && info.name) || 'השעון') + ' התנתק. לוחצים על "חיבור שעון" כדי לחבר שוב', 'error', 12000);
       syncLive(); refillPeople();
@@ -929,7 +952,8 @@
         else linkState(devId, src, state, info);
       }
     );
-    const isTaken = id => watches.has(id);       // a device that is on the board must not be connected a second time
+    // A device that is on the board must not be connected a second time, except the lost one being picked again.
+    const isTaken = id => watches.has(id) && id !== opt.replace;
     try {
       if (opt.known) await src.connectTo(opt.known, opt.waitMs || 8000, isTaken);
       else await src.connect({ all: !!opt.all, nameFilter: opt.nameFilter || null, exclude: uniqueNames().filter(n => n !== opt.nameFilter), isTaken });
@@ -1882,6 +1906,14 @@
         people.push(person);
       } else if (v) person = people.find(p => p.id === v) || null;
       const was = w.userId ? seatOf(w.userId) : null;
+      // A trainee who moves from her own watch to a studio bracelet: her watch is let go of (one device per trainee),
+      // so the board shows the bracelet. Her watch stays remembered with her for another day.
+      if (person) for (const o of [...watches.values()]) {
+        if (o.id !== id && o.userId === person.id && kindOf(o.id) !== 'bracelet') {
+          ignoreWatch(o); dropWatch(o.id);
+          flash(shownName(o.id, o.name) + ' של ' + person.name + ' נותק. מעכשיו מוצג אצלה ' + showLabel(labelOf(id) || w.name), '', 6000);
+        }
+      }
       w.userId = person ? person.id : null;
       if (person && was && !seatOf(person.id)) enroll(person, was.room);
       if (b && person) b.lastUserId = person.id;            // for the "again" button next time

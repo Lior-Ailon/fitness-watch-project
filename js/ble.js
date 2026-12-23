@@ -114,11 +114,18 @@
       const server = await this.device.gatt.connect();
       let service;
       try { service = await server.getPrimaryService('heart_rate'); }
-      catch (e) { throw new Error('no-hr-service'); }
+      catch (e) {
+        // Only "not found" means the device has no heart rate. Right after a watch comes back into range, Windows
+        // often fails the service lookup with another error (NetworkError, "GATT operation failed"): that is a
+        // passing failure, and is passed on as it is so the reconnect keeps trying.
+        if (e && e.name === 'NotFoundError') throw new Error('no-hr-service');
+        throw e;
+      }
       if (this.char) { try { this.char.removeEventListener('characteristicvaluechanged', this._handler); } catch (e) { /* stale */ } }
       this.char = await service.getCharacteristic('heart_rate_measurement');
       this.char.addEventListener('characteristicvaluechanged', this._handler);
       await this.char.startNotifications();
+      this.hadHr = true;                                       // it did broadcast heart rate: never "a different device" later
       this.last = performance.now();
       this._watch();
       if (!this.device.name && !this.gattName) await this._readName(server);
@@ -160,9 +167,13 @@
       if (this._retrying) return;
       this._retrying = true;
       this.onState('reconnecting', { name: this.name });
-      let pause = 1000;
+      let pause = 1000, tries = 0;
       while (!this.manual && this.device) {
         await sleep(pause);
+        if (this.manual || !this.device) break;
+        // After a long absence the browser's old handle of the device can go stale and fail every time, even with the
+        // watch back in the room. Every few tries a fresh handle is taken from the browser (where it keeps devices).
+        if (++tries % 4 === 0) await this._freshHandle();
         if (this.manual || !this.device) break;
         try {
           await this._openWithin(10000);
@@ -171,7 +182,7 @@
           return;
         } catch (e) {
           if (!this.device) break;
-          if (e && e.message === 'no-hr-service') {            // it is a different device now: nothing to wait for
+          if (e && e.message === 'no-hr-service' && !this.hadHr) {   // it is a different device now: nothing to wait for
             this._retrying = false;
             const name = this.name;
             this._cleanup();
@@ -183,6 +194,18 @@
         pause = Math.min(6000, Math.round(pause * 1.5));
       }
       this._retrying = false;
+    }
+
+    /** Swap in the browser's current handle for the same device id, keeping the drop listener on it. */
+    async _freshHandle() {
+      const old = this.device;
+      if (!old) return;
+      const fresh = await BleSource.knownDevice(old.id);
+      if (!fresh || fresh === old || this.device !== old) return;
+      try { old.gatt.disconnect(); } catch (e) { /* nothing to cancel */ }
+      old.removeEventListener('gattserverdisconnected', this._gone);
+      fresh.addEventListener('gattserverdisconnected', this._gone);
+      this.device = fresh;
     }
 
     disconnect() {
