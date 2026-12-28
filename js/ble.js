@@ -127,6 +127,16 @@
       this.onState('connected', { name: this.name });
     }
 
+    /** A watch that was on the board before the page was reloaded: it goes straight to "trying to get it back",
+        like any watch that dropped. */
+    adopt(device) {
+      this.device = device;
+      this.manual = false;
+      this.hadHr = true;                                       // it did broadcast heart rate: never "a different device"
+      device.addEventListener('gattserverdisconnected', this._gone);
+      this._lost();
+    }
+
     /** _open in its turn and with a time limit (counted from its turn): a connection to a device that is not there
         can otherwise hang for minutes. A try that failed is cancelled before the next in line starts. */
     _openWithin(ms, rank, isTaken) {

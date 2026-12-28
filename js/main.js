@@ -81,7 +81,8 @@
      Several rooms can be training at once on one computer. Every room has a workout of its own: its clock,
      its trainees, its saved copy. A trainee is in one running workout at a time, and her watch feeds it. */
   const boards = new Map();       // room id ('' before any room was chosen) -> { room, session, key, start, unsaved, running }
-  const makeBoard = room => ({ room, session: new HR.Session(), key: null, start: 0, unsaved: false, running: false });
+  // left: trainees whose watch was disconnected on purpose. Off the screen, but what was measured is still theirs.
+  const makeBoard = room => ({ room, session: new HR.Session(), left: new Map(), key: null, start: 0, unsaved: false, running: false });
   const boardAt = room => { let b = boards.get(room); if (!b) boards.set(room, b = makeBoard(room)); return b; };
   /** The workout of the selected room: this is where someone new goes. */
   const here = () => boardAt(roomId || '');
@@ -112,7 +113,7 @@
       otherwise to the selected room. null when there is no open workout to join. */
   function arrivalRoom(p) {
     const last = p && p.room ? boards.get(p.room) : null;
-    if (last && !last.session.ended && last.session.users.length) return p.room;
+    if (last && !last.session.ended && (last.session.users.length || last.left.has(p.id))) return p.room;
     if (!here().session.ended) return roomId || '';
     const other = going()[0];
     return other ? other.room : null;
@@ -130,9 +131,33 @@
   function enroll(p, room) {
     let b = boardAt(room);
     if (b.session.ended) b = freshBoard(room);             // that class is over: this starts the next one
-    b.session.addUser(p);
+    seat(b, p);
     p.room = room;
     return b;
+  }
+
+  /** Into the room's workout: with the numbers from before, for someone who was taken off it. */
+  function seat(b, p) {
+    const kept = b.left.get(p.id);
+    if (!kept) { b.session.addUser(p); return; }
+    b.left.delete(p.id);
+    if (!b.session.byId(p.id)) b.session.users.push(kept);
+    b.session.updateProfile(p.id, p);
+  }
+
+  /** A watch disconnected on purpose takes its trainee off the screen. What was measured stays with the workout
+      (it goes to the logbook), and connecting them again puts it back. */
+  function takeOff(userId) {
+    if (!userId || watchOf(userId)) return false;
+    let gone = false;
+    for (const b of boards.values()) {
+      const u = b.session.ended ? null : b.session.byId(userId);
+      if (!u) continue;
+      b.session.removeUser(userId);
+      gone = true;
+      if (u.n) { u.lastSeen = 0; u.live = false; b.left.set(userId, u); b.unsaved = !!b.key; }
+    }
+    return gone;
   }
 
   /** Move a trainee, with what was measured, to another room's workout. The caller redraws with showRoom(). */
@@ -144,7 +169,7 @@
     const u = from ? from.session.byId(id) : null;
     if (from) from.session.removeUser(id);
     to.session.removeUser(id);
-    if (u) to.session.users.push(u); else to.session.addUser(p);
+    if (u) to.session.users.push(u); else seat(to, p);
     p.room = room;
     if (u && u.n) {
       if (!to.key) { to.key = newKey(); to.start = from.start || Date.now(); to.session.elapsed = from.session.elapsed; }
@@ -155,13 +180,13 @@
   }
   /** A room someone was moved out of: its saved copy must not keep her. */
   function leftBehind(b) {
-    if (b.session.users.some(u => u.n > 0)) b.unsaved = !!b.key;
+    if (b.session.users.some(u => u.n > 0) || b.left.size) b.unsaved = !!b.key;
     else if (b.key) {
       const key = b.key;
       b.key = null; b.unsaved = false; b.running = false;
       saveChain = saveChain.then(() => HR.Api.removeSession(key)).catch(() => HR.log('עותק שמור של אימון ריק לא נמחק'));
     }
-    if (!b.session.users.length) boards.delete(b.room);
+    if (!b.session.users.length && !b.left.size) boards.delete(b.room);
   }
 
   /** Put the selected room (or all of them) on the screen. */
@@ -400,7 +425,7 @@
 
   function buildPayload(b) {
     const s = b.session;
-    const results = s.users.filter(u => u.n > 0).map(u => ({
+    const results = [...s.users, ...[...b.left.values()].filter(u => !s.byId(u.id))].filter(u => u.n > 0).map(u => ({
       id: u.id, name: u.name, age: u.ageAtStart, weight: u.weight, sex: u.sex, maxHr: u.maxHr,
       watch: u.watch || '', avgHr: s.avgOf(u), peakHr: u.peak, kcal: u.kcal, points: u.points,
       zoneSecs: u.zoneSecs.map(v => Math.round(v * 10) / 10), series: thin(u.history)
@@ -443,24 +468,26 @@
 
   /* ---------- a crash or a reload does not lose the running workouts ----------
      The numbers are copied to the computer every few seconds. A page opened again within 20 minutes
-     continues the same workouts; only the watches have to be connected again. */
+     continues the same workouts, and gets back by itself every watch it can reach without the browser's list. */
   const SNAP = 'hr.snapshot';
   function takeSnapshot() {
+    const copy = list => list.filter(u => u.n > 0).map(u => ({ ...u, zone: u.zone.id, history: u.history.slice(-900), live: false, lastSeen: 0 }));
     const open = [...boards.values()].filter(b => !b.session.ended && b.key).map(b => ({
       room: b.room, key: b.key, start: b.start, elapsed: b.session.elapsed,
-      users: b.session.users.filter(u => u.n > 0).map(u => ({ ...u, zone: u.zone.id, history: u.history.slice(-900), live: false, lastSeen: 0 }))
-    })).filter(s => s.users.length);
+      users: copy(b.session.users), left: copy([...b.left.values()])
+    })).filter(s => s.users.length || s.left.length);
     try {
       if (open.length) localStorage.setItem(SNAP, JSON.stringify({ at: Date.now(), boards: open }));
       else localStorage.removeItem(SNAP);              // finished and reset workouts are not reopened
     } catch (e) { /* no room: the server copy is still there */ }
+    syncLinks();
   }
   function readSnapshot() {
     try {
       const s = JSON.parse(localStorage.getItem(SNAP));
       if (!s || !(Date.now() - s.at < 20 * 60000)) return [];
       const list = Array.isArray(s.boards) ? s.boards : [{ ...s, room: roomId || '' }];   // written when there was one workout
-      return list.filter(x => x && Array.isArray(x.users) && x.users.length);
+      return list.filter(x => x && Array.isArray(x.users) && (x.users.length || (x.left && x.left.length)));
     } catch (e) { return []; }
   }
   function restoreSnapshot(list) {
@@ -470,7 +497,9 @@
       const b = boardAt(room);
       if (!b.key) { b.key = s.key; b.start = s.start; b.session.elapsed = s.elapsed; }
       b.unsaved = true;
-      for (const u of s.users) if (!b.session.byId(u.id)) b.session.users.push({ ...u, zone: HR.ZONES[u.zone] || HR.ZONES[0] });
+      const back = u => ({ ...u, zone: HR.ZONES[u.zone] || HR.ZONES[0] });
+      for (const u of s.users) if (!b.session.byId(u.id)) b.session.users.push(back(u));
+      for (const u of s.left || []) b.left.set(u.id, back(u));
     }
   }
   setInterval(takeSnapshot, 5000);
@@ -479,6 +508,13 @@
   // then no list shows it, even though the computer says it is connected. (The bridge keeps its own watches.)
   window.addEventListener('pagehide', () => {
     for (const w of [...watches.values()]) if (!w.id.startsWith('bridge:')) { try { w.src.disconnect(); } catch (e) { /* already gone */ } }
+  });
+  // A reload in the middle of a class cuts every watch the browser holds, so it is asked about first.
+  window.addEventListener('beforeunload', e => {
+    if (mode !== 'live') return;
+    if (![...watches.values()].some(w => !w.id.startsWith('bridge:') && !w.waiting && w.userId && seatOf(w.userId))) return;
+    e.preventDefault();
+    e.returnValue = '';
   });
 
   /* Real board: a room's clock starts with the first heartbeat that arrives in it. The clocks follow the real
@@ -510,6 +546,7 @@
     }
     b.session.setUsers(people.filter(p => b.session.byId(p.id) && watchOf(p.id)));
     b.key = null; b.unsaved = false; b.running = false;
+    b.left.clear();
     takeSnapshot();
     showRoom();
     flash('האימון אופס', '', 4000);
@@ -533,6 +570,7 @@
     // a new workout: whoever was disconnected by hand here may join again
     for (const [id, room] of [...autoState.ignore]) if (!others || room === b.room) autoState.ignore.delete(id);
     autoState.retryAt.clear(); autoState.asked.clear();
+    forgetLinks(b.room);
     freshBoard(b.room);
     takeSnapshot();
     refillPeople(); restChip();
@@ -566,7 +604,10 @@
     if (mode === 'demo') { demo.stop(); demoSession.ended = true; ui.showSummary(); setSaveNote(''); return; }
     if (showAll) return;
     const b = here();
+    syncLinks();
+    b.heldLinks = Object.entries(links).filter(([, l]) => l.room === b.room);   // for "back to the workout"
     b.session.ended = true;
+    forgetLinks(b.room);                               // the class is over: its watches are not brought back
     takeSnapshot();                                    // a finished workout is not reopened
     ui.showSummary();
     setSaveNote(b.unsaved ? 'שומר בהיסטוריה…' : '', '');
@@ -658,6 +699,7 @@
     const w = watches.get(devId);
     if (!w) return;
     watches.delete(devId);
+    delete links[devId];                               // let go of on purpose: not to be brought back
     try { w.src.disconnect(); } catch (e) { /* already gone */ }
   }
 
@@ -824,6 +866,7 @@
       }
     }
     watches.set(devId, { id: devId, src, userId: person ? person.id : null, name, state: 'on' });
+    autoState.ignore.delete(devId);
     if (person && !seatOf(person.id)) {
       const room = roomOpt != null ? roomOpt : (roomId || '');
       if (!boardAt(room).session.ended) enroll(person, room);   // a finished summary is not wiped by a connection
@@ -1228,6 +1271,68 @@
   const autoState = { busy: false, ignore: new Map(), retryAt: new Map(), fails: new Map(), asked: new Map(), source: '' };
   const ignoreWatch = w => autoState.ignore.set(w.id, ((w.userId && seatOf(w.userId)) || here()).room);
 
+  /* ---------- the watches of the running classes ----------
+     Which watch is whose, kept on the computer while the class runs. Whatever cuts a watch (a reload, a crash,
+     the bridge stopping), it goes back to the same trainee by itself, with "automatic" on or off. It is forgotten
+     when the class ends or the watch is disconnected on purpose. */
+  const LINKS = 'hr.class';
+  let links = {};                 // device id -> { u: trainee, room, name, kind }
+  try {
+    const c = JSON.parse(localStorage.getItem(LINKS));
+    if (c && Date.now() - c.at < 20 * 60000) {
+      links = c.links || {};
+      for (const [id, room] of c.off || []) autoState.ignore.set(id, room);
+    }
+  } catch (e) { /* nothing kept */ }
+
+  function syncLinks() {
+    for (const w of watches.values()) {
+      const at = w.userId && !w.waiting ? seatOf(w.userId) : null;
+      if (at) links[w.id] = { u: w.userId, room: at.room, name: w.name, kind: kindOf(w.id) };
+      else delete links[w.id];
+    }
+    for (const [id, l] of Object.entries(links)) {
+      if (!watches.has(id) && (!people.some(p => p.id === l.u) || watchOf(l.u))) delete links[id];
+    }
+    try { localStorage.setItem(LINKS, JSON.stringify({ at: Date.now(), links, off: [...autoState.ignore] })); }
+    catch (e) { /* no room: the watches are chosen again after a reload */ }
+  }
+  function forgetLinks(room) {
+    for (const [id, l] of Object.entries(links)) if (l.room === room) delete links[id];
+  }
+  /** Class watches that are not on the board. */
+  const missingLinks = () => Object.entries(links)
+    .filter(([id, l]) => !watches.has(id) && !autoState.ignore.has(id) && people.some(p => p.id === l.u) && !watchOf(l.u));
+  const linkRoom = l => (rooms.some(r => r.id === l.room) ? l.room : (roomId || ''));
+
+  /** In the browser: the class watches it still knows go back on the board at once, marked as trying, and are
+      tried until they answer, exactly like a watch that dropped. */
+  async function recoverBrowser() {
+    const wanted = missingLinks().filter(([id]) => !id.startsWith('bridge:'));
+    if (!wanted.length || !HR.BleSource.canReconnect) return;
+    let list;
+    try { list = await navigator.bluetooth.getDevices(); } catch (e) { return; }
+    let added = false;
+    for (const [id, l] of wanted) {
+      const dev = list.find(d => d.id === id), p = people.find(x => x.id === l.u);
+      if (!dev || !p || watches.has(id) || watchOf(p.id)) continue;
+      const src = new HR.BleSource((bpm, dt) => onBpm(id, bpm, dt), (state, info) => linkState(id, src, state, info));
+      watches.set(id, { id, src, userId: p.id, name: l.name, state: 'lost' });
+      if (!seatOf(p.id)) enroll(p, linkRoom(l));
+      src.adopt(dev);
+      added = true;
+    }
+    if (added) { persist(); ui.build(); ui.update(); refillPeople(); renderRoomChip(); }
+  }
+
+  /** After a reload: say so when watches of the class cannot come back without the browser's list. */
+  function warnUnreachable() {
+    const n = missingLinks().filter(([id]) => !id.startsWith('bridge:')).length;
+    if (mode !== 'live' || !n) return;
+    flash(n === 1 ? 'שעון אחד לא חזר לבד אחרי הרענון' : n + ' שעונים לא חזרו לבד אחרי הרענון', 'error', 0,
+      { label: 'איך מתקנים', run: showHelp });
+  }
+
   const autoName = (id, kind) => {
     const label = labelOf(id);
     return /^\d+$/.test(label) ? (kind === 'bracelet' ? 'צמיד ' : 'שעון ') + label : label;
@@ -1244,11 +1349,13 @@
   }
 
   async function autoAttach(id, src, rawName) {
-    const kind = kindOf(id);                               // before the device gets its number
+    const link = links[id];                                // a watch of a running class goes back to who had it
+    const kind = (link && link.kind) || kindOf(id);        // before the device gets its number
     let name = rawName;
     if ([...watches.values()].some(w => w.id !== id && w.name === name)) name += ' · ' + HR.BleSource.shortId(id);
-    const p = autoOwner(id, name, kind);
-    const seat = seatOf(p.id), room = seat ? seat.room : arrivalRoom(p);
+    const had = link && people.find(x => x.id === link.u && !watchOf(x.id));
+    const p = had || autoOwner(id, name, kind);
+    const at = seatOf(p.id), room = at ? at.room : had ? linkRoom(link) : arrivalRoom(p);
     if (room === null) { src.disconnect(); return false; }
     const ok = await attach(id, src, name, p.id, true, kind, room);
     if (ok) { HR.log(name + ': חובר אוטומטית אל ' + p.name); flash(p.name + ' מחובר' + roomNote(p.id), '', 5000); }
@@ -1258,7 +1365,9 @@
   /** Through the bridge: connect every watch it sees (three at a time) and put the connected ones on the board. */
   async function autoBridge(list) {
     let pending = 0;
-    const skip = id => !auto && !isPermanent(id);          // automatic connection off: only the permanent watches
+    // automatic connection off: only the permanent watches, and the watches of a running class
+    const skip = id => !auto && !isPermanent(id) && !links[id];
+    list = [...list].sort((a, b) => (links[bridgeId(b)] ? 1 : 0) - (links[bridgeId(a)] ? 1 : 0));
     for (const d of list) {
       const id = bridgeId(d);
       if (skip(id)) continue;
@@ -1270,7 +1379,7 @@
         startBridgePolling();
       } else if (autoState.asked.has(id)) {
         if (Date.now() - autoState.asked.get(id) < 25000) pending++;
-        else { bridgeCommand('disconnect', d.id); autoState.asked.delete(id); autoState.retryAt.set(id, Date.now() + 30000); }
+        else { bridgeCommand('disconnect', d.id); autoState.asked.delete(id); autoState.retryAt.set(id, Date.now() + (links[id] ? 5000 : 30000)); }
       }
     }
     for (const d of list) {
@@ -1321,7 +1430,8 @@
   }
 
   async function autoTick() {
-    if ((!auto && !hasPermanent()) || mode !== 'live' || !openForArrivals() || connecting || autoState.busy) return;
+    const due = missingLinks().length > 0;                 // class watches are brought back with "automatic" off too
+    if ((!due && ((!auto && !hasPermanent()) || !openForArrivals())) || mode !== 'live' || connecting || autoState.busy) return;
     // someone is choosing by hand (the check-in list only stops the general automatic connection, not the permanent watches)
     if (document.querySelector('#assign[open], #confirmHr[open], #prev[open], #bracelets[open], #rooms[open]' + (auto ? ', #checkin[open]' : ''))) return;
     autoState.busy = true;
@@ -1333,7 +1443,8 @@
       let renamed = false;
       if (auto) for (const w of watches.values()) if (!w.userId) { w.userId = autoOwner(w.id, w.name, kindOf(w.id)).id; renamed = true; }
       if (renamed) { persist(); syncLive(); refillPeople(); }
-      if (list) await autoBridge(list); else await autoBrowser();
+      await recoverBrowser();
+      if (list) await autoBridge(list); else if (auto || hasPermanent()) await autoBrowser();
     } catch (e) { HR.log('חיבור אוטומטי: ' + ((e && e.message) || e)); }
     finally { autoState.busy = false; }
   }
@@ -1648,7 +1759,7 @@
     if (owner) {
       const o = document.createElement('span'); o.className = 'ci-owner'; o.textContent = owner.name;
       const x = document.createElement('button'); x.type = 'button'; x.className = 'mini-btn'; x.textContent = 'ביטול';
-      x.addEventListener('click', () => { ignoreWatch(w); dropWatch(id); syncLive(); refillPeople(); ui.update(); ci.pSig = ''; ciRender(); });
+      x.addEventListener('click', () => { ignoreWatch(w); dropWatch(id); takeOff(w.userId); syncLive(); takeSnapshot(); refillPeople(); ui.update(); ci.pSig = ''; ciRender(); });
       r.act.append(o, x);
     } else if (busy) {
       const s = document.createElement('span'); s.className = 'ci-busy'; s.textContent = 'מתחבר…'; r.act.appendChild(s);
@@ -1956,7 +2067,15 @@
   ui.onPeople = async (act, id) => {
     if ($('#settings').open) applyPeopleEdits();          // keep what was typed before the table is rebuilt
     if (act === 'watch') await connectWatch({ forId: id });
-    else if (act === 'unwatch') { const w = watchOf(id); if (w) { ignoreWatch(w); dropWatch(w.id); flash(w.name + ' נותק', '', 4000); syncLive(); } }
+    else if (act === 'unwatch') {
+      const w = watchOf(id);
+      if (w) {
+        ignoreWatch(w); dropWatch(w.id);
+        const off = takeOff(id);
+        syncLive(); renderRoomChip(); takeSnapshot();
+        flash(w.name + ' נותק' + (off ? ' והוסר מהמסך. הנתונים נשמרו, וחיבור מחדש מחזיר אותם' : ''), '', 6000);
+      }
+    }
     else if (act === 'remove') {
       const p = people.find(x => x.id === id);
       if (personLocked(p)) { flash('השעון של ' + p.name + ' נעול. מבטלים את הנעילה כדי להסיר', 'error', 5000); return; }
@@ -2006,6 +2125,7 @@
       for (const w of watches.values()) if (w.waiting && w.userId && here().session.byId(w.userId)) { w.waiting = false; if (w.src) w.src.idle = false; }
       for (const [id, room] of [...autoState.ignore]) if (room === here().room) autoState.ignore.delete(id);
       autoState.retryAt.clear();
+      Object.assign(links, Object.fromEntries(here().heldLinks || []));   // and go back to who had them
       showRoom(); takeSnapshot();
     }
   });
@@ -2036,7 +2156,9 @@
   const snapshot = readSnapshot();
   restoreSnapshot(snapshot);
   setMode(mode);
-  if (mode === 'live' && snapshot.length) flash('האימון שהיה פתוח שוחזר. מחברים שוב את השעונים דרך "שעונים קודמים"', 'wait', 15000);
+  const classWatches = Object.keys(links).length;
+  if (mode === 'live' && snapshot.length) flash('האימון שהיה פתוח שוחזר. ' + (classWatches ? 'מחבר את השעונים מחדש…' : 'מחברים שוב את השעונים דרך "שעונים קודמים"'), 'wait', 15000);
+  if (classWatches) setTimeout(async () => { await autoTick(); setTimeout(warnUnreachable, 1500); }, 300);
   if (mode === 'live' && !roomName() && !showAll) openRooms();    // first run: ask which room before anything starts
 
   if (params.get('summary') === '1') endWorkout();   // handy for design checks
