@@ -1291,11 +1291,14 @@
     // Every attempt on a device that is not there holds the computer's radio for a few seconds, and the watches that
     // are working share it: with watches on the board the attempts are spaced out.
     if (watches.size && now - (autoState.lastTry || 0) < 15000) return;
+    // A watch on the board has just dropped: leave the radio to it, and look for others once things are steady.
+    if (watches.size && HR.BleSource.lastDrop && performance.now() - HR.BleSource.lastDrop < 60000) return;
     const dev = list.filter(d => (auto || isPermanent(d.id)) && !watches.has(d.id) && !autoState.ignore.has(d.id) && (autoState.retryAt.get(d.id) || 0) <= now)
       .sort((a, b) => (autoState.fails.get(a.id) || 0) - (autoState.fails.get(b.id) || 0))[0];
     if (!dev) return;
     autoState.lastTry = now;
     const src = new HR.BleSource(() => {}, state => { if (state === 'reconnecting') src.disconnect(); });
+    src.background = true;                                 // last in line, after the watches of the board
     try { await src.connectTo(dev, 6000, x => watches.has(x)); }
     catch (e) {
       const n = (autoState.fails.get(dev.id) || 0) + 1;
@@ -1303,7 +1306,8 @@
       autoState.retryAt.set(dev.id, Date.now() + Math.min(watches.size ? 180000 : 45000, 7000 * n));
       return;
     }
-    if ((!auto && !isPermanent(dev.id)) || mode !== 'live' || !openForArrivals() || watches.has(dev.id)) { src.disconnect(); return; }
+    if (watches.has(dev.id)) { src.manual = true; src._cleanup(); return; }   // on the board already: its link is not touched
+    if ((!auto && !isPermanent(dev.id)) || mode !== 'live' || !openForArrivals()) { src.disconnect(); return; }
     autoState.fails.delete(dev.id);
     src.onBpm = (bpm, dt) => onBpm(dev.id, bpm, dt);
     src.onState = (state, info) => linkState(dev.id, src, state, info);

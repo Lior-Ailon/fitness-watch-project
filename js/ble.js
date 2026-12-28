@@ -6,6 +6,21 @@
 (function (HR) {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+  /* The computer has one Bluetooth radio, and connecting takes most of it: several watches connecting at once can
+     cut the links that work, which then reconnect too, and so on. So connection attempts wait in one line and run
+     one at a time. The lowest rank goes first: a person's click, then the watch that failed the fewest times. */
+  const line = [];
+  let current = '';                  // name of the device being connected now, for the log
+  let byHand = 0;                    // connections from the browser's list: the line waits for them
+  function nextInLine() {
+    if (current || byHand || !line.length) return;
+    line.sort((a, b) => a.rank - b.rank);
+    const j = line.shift();
+    current = j.name || 'שעון';
+    j.job().then(j.resolve, j.reject).finally(() => { current = ''; nextInLine(); });
+  }
+  const inLine = (rank, name, job) => new Promise((resolve, reject) => { line.push({ rank, name, job, resolve, reject }); nextInLine(); });
+
   HR.BleSource = class BleSource {
     /** @param {(bpm:number, dt:number)=>void} onBpm  @param {(state:string, info?:any)=>void} onState */
     constructor(onBpm, onState) {
@@ -16,7 +31,14 @@
       this.last = 0;
       this.manual = false;       // true once we asked for the disconnect ourselves
       this._handler = e => this._onValue(e);
-      this._gone = () => { if (!this.manual) this._lost(); };
+      this._gone = () => {
+        if (this.manual || this._retrying) return;
+        // Written down so the log can tell a radio that is too busy from a watch that is far or stops by itself.
+        const now = performance.now(), sec = t => Math.round((now - t) / 1000);
+        HR.log(this.name + ': החיבור החזיק ' + sec(this.since || now) + ' שניות, נתון אחרון לפני ' + sec(this.last || now) + ' שניות' + (current ? ', בזמן ניסיון חיבור אל ' + current : ''));
+        BleSource.lastDrop = now;
+        this._lost();
+      };
     }
 
     static get supported() { return !!(navigator.bluetooth && window.isSecureContext); }
@@ -65,6 +87,7 @@
       this.manual = false;
       device.addEventListener('gattserverdisconnected', this._gone);
       this.onState('connecting', { name: this.name });
+      byHand++;
       try {
         await this._open();
       } catch (e) {
@@ -74,7 +97,7 @@
         this._cleanup();
         if (e && e.message === 'no-hr-service') e.deviceName = name;
         throw e;
-      }
+      } finally { byHand--; nextInLine(); }
       this.onState('connected', { name: this.name });
     }
 
@@ -91,10 +114,11 @@
       this.manual = false;
       device.addEventListener('gattserverdisconnected', this._gone);
       try {
-        await this._openWithin(waitMs);
+        await this._openWithin(waitMs, this.background ? 1000 : 0, isTaken);
       } catch (e) {
         this.manual = true;
-        try { device.gatt.disconnect(); } catch (x) { /* never connected */ }
+        // The page has one link per device: if it went onto the board meanwhile, cutting it here would cut the trainee's.
+        if (!(isTaken && isTaken(device.id))) { try { device.gatt.disconnect(); } catch (x) { /* never connected */ } }
         const name = device.name;
         this._cleanup();
         if (e && e.message === 'no-hr-service') { e.deviceName = name; throw e; }
@@ -103,11 +127,21 @@
       this.onState('connected', { name: this.name });
     }
 
-    /** _open with a time limit: a connection to a device that is not there can otherwise hang for minutes. */
-    _openWithin(ms) {
-      let timer = null;
-      const tooLong = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); });
-      return Promise.race([this._open(), tooLong]).finally(() => clearTimeout(timer));
+    /** _open in its turn and with a time limit (counted from its turn): a connection to a device that is not there
+        can otherwise hang for minutes. A try that failed is cancelled before the next in line starts. */
+    _openWithin(ms, rank, isTaken) {
+      return inLine(rank, this.name, async () => {
+        const device = this.device;
+        if (this.manual || !device || (isTaken && isTaken(device.id))) throw new Error('cancelled');
+        let timer = null;
+        const tooLong = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); });
+        try { await Promise.race([this._open(), tooLong]); }
+        catch (e) {
+          if (!(isTaken && isTaken(device.id))) { try { device.gatt.disconnect(); } catch (x) { /* nothing to cancel */ } }
+          throw e;
+        }
+        finally { clearTimeout(timer); }
+      });
     }
 
     async _open() {
@@ -129,6 +163,8 @@
       this.last = performance.now();
       this._watch();
       if (!this.device.name && !this.gattName) await this._readName(server);
+      if (!server.connected) throw new Error('dropped');       // it went away again while being set up
+      this.since = performance.now();
     }
 
     /** A link that still says "connected" but delivers nothing for a long while (a watch that fell asleep without
@@ -161,12 +197,13 @@
     /** The link dropped by itself (out of range, watch asleep, a hiccup in the radio): keep trying to get it
      *  back for as long as the watch is on the board. It only stops when the watch is disconnected on purpose,
      *  so a watch that was away for a minute comes back by itself. The pauses grow (up to 6 s: a longer pause
-     *  is time lost when the watch comes back), and each try has a time limit and is cancelled when it passes,
+     *  is time lost when the watch comes back; up to 15 s after a minute away, to leave the radio to the others), and each try has a time limit and is cancelled when it passes,
      *  so tries never pile up on the computer's Bluetooth. */
     async _lost() {
       if (this._retrying) return;
       this._retrying = true;
       this.onState('reconnecting', { name: this.name });
+      const since = performance.now();
       let pause = 1000, tries = 0;
       while (!this.manual && this.device) {
         await sleep(pause);
@@ -176,7 +213,7 @@
         if (++tries % 4 === 0) await this._freshHandle();
         if (this.manual || !this.device) break;
         try {
-          await this._openWithin(10000);
+          await this._openWithin(tries > 3 ? 6000 : 10000, tries);   // shorter once it seems to be away: others may be waiting
           this._retrying = false;
           this.onState('connected', { name: this.name, again: true });
           return;
@@ -191,7 +228,7 @@
           }
           try { this.device.gatt.disconnect(); } catch (x) { /* nothing to cancel */ }
         }
-        pause = Math.min(6000, Math.round(pause * 1.5));
+        pause = Math.min(performance.now() - since > 60000 ? 15000 : 6000, Math.round(pause * 1.5));
       }
       this._retrying = false;
     }
