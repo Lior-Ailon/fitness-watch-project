@@ -6,9 +6,11 @@
   <meta name="robots" content="noindex">
   <title>Live Workout · לוח דופק חי</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='11' fill='%23080b1a'/%3E%3Cpath d='M5 26h10l4-11 6 21 5-15 3 5h10' fill='none' stroke='%23ff3d5a' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#080b1a">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Heebo:wght@400;600;800;900&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Heebo:wght@400;600;800;900&display=swap" rel="stylesheet" crossorigin="anonymous">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body data-view="live" data-layout="ref" data-mode="live">
@@ -90,6 +92,7 @@
         <button type="button" id="btnNewLive" class="pill-btn" data-only="live" title="אימון חדש: שומרים את הנוכחי, מנתקים את השעונים ומתחילים מלוח ריק">אימון חדש</button>
         <button type="button" id="btnReset" class="pill-btn" title="איפוס האימון: מתחילים מאפס בלי לשמור">איפוס</button>
         <button type="button" id="btnEnd" class="pill-btn">סיום אימון</button>
+        <button type="button" id="btnInstall" class="pill-btn" hidden title="התקנה כאפליקציה במחשב: נפתחת מאייקון ועובדת גם בלי אינטרנט">התקנה במחשב</button>
         <button type="button" id="btnHelp" class="icon-btn" aria-label="איך מחברים שעון" title="איך מחברים שעון">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 0 1 5 .8c0 1.8-2.5 2.2-2.5 4M12 17.2v.1"/></svg>
         </button>
@@ -470,5 +473,6 @@
   <script src="js/ui.js"></script>
   <script src="js/history.js"></script>
   <script src="js/main.js"></script>
+  <script src="js/install.js"></script>
 </body>
 </html>

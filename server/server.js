@@ -191,14 +191,14 @@ async function api(req, res, url) {
 }
 
 /* Only the board itself is public: never the database, the server code or the repo. */
-const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json; charset=utf-8' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8' };
 function serveStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'method not allowed' });
   let rel = decodeURIComponent(url.pathname);
   if (rel === '/') rel = '/index.html';
   const file = path.resolve(ROOT, '.' + rel);
   const top = path.relative(ROOT, file).split(path.sep)[0];
-  const ok = file.startsWith(ROOT + path.sep) && (rel === '/index.html' || top === 'css' || top === 'js');
+  const ok = file.startsWith(ROOT + path.sep) && (['/index.html', '/sw.js', '/manifest.webmanifest'].includes(rel) || top === 'css' || top === 'js' || top === 'icons');
   if (!ok || !fs.existsSync(file) || !fs.statSync(file).isFile()) return send(res, 404, { error: 'not found' });
   res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
   if (req.method === 'HEAD') return res.end();
