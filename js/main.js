@@ -150,14 +150,24 @@
   function takeOff(userId) {
     if (!userId || watchOf(userId)) return false;
     let gone = false;
-    for (const b of boards.values()) {
-      const u = b.session.ended ? null : b.session.byId(userId);
+    for (const b of boards.values()) {                     // a finished class still shows them: that room too
+      const u = b.session.byId(userId);
       if (!u) continue;
       b.session.removeUser(userId);
       gone = true;
       if (u.n) { u.lastSeen = 0; u.live = false; b.left.set(userId, u); b.unsaved = !!b.key; }
     }
     return gone;
+  }
+
+  /** Off whichever room shows this trainee, and nothing of theirs is brought back by itself: until a new workout,
+      or until they are connected again. */
+  function leaveRoom(userId) {
+    const p = people.find(x => x.id === userId);
+    for (const [id, l] of Object.entries(links)) if (l.u === userId) { autoState.ignore.set(id, l.room); delete links[id]; }
+    if (p && p.deviceId && !watches.has(p.deviceId)) autoState.ignore.set(p.deviceId, here().room);
+    for (const b of boards.values()) if (b.heldLinks) b.heldLinks = b.heldLinks.filter(([, l]) => l.u !== userId);
+    return takeOff(userId);
   }
 
   /** Move a trainee, with what was measured, to another room's workout. The caller redraws with showRoom(). */
@@ -1759,7 +1769,7 @@
     if (owner) {
       const o = document.createElement('span'); o.className = 'ci-owner'; o.textContent = owner.name;
       const x = document.createElement('button'); x.type = 'button'; x.className = 'mini-btn'; x.textContent = 'ביטול';
-      x.addEventListener('click', () => { ignoreWatch(w); dropWatch(id); takeOff(w.userId); syncLive(); takeSnapshot(); refillPeople(); ui.update(); ci.pSig = ''; ciRender(); });
+      x.addEventListener('click', () => { ignoreWatch(w); dropWatch(id); leaveRoom(w.userId); syncLive(); showRoom(); takeSnapshot(); refillPeople(); ci.pSig = ''; ciRender(); });
       r.act.append(o, x);
     } else if (busy) {
       const s = document.createElement('span'); s.className = 'ci-busy'; s.textContent = 'מתחבר…'; r.act.appendChild(s);
@@ -2067,14 +2077,14 @@
   ui.onPeople = async (act, id) => {
     if ($('#settings').open) applyPeopleEdits();          // keep what was typed before the table is rebuilt
     if (act === 'watch') await connectWatch({ forId: id });
-    else if (act === 'unwatch') {
-      const w = watchOf(id);
-      if (w) {
-        ignoreWatch(w); dropWatch(w.id);
-        const off = takeOff(id);
-        syncLive(); renderRoomChip(); takeSnapshot();
-        flash(w.name + ' נותק' + (off ? ' והוסר מהמסך. הנתונים נשמרו, וחיבור מחדש מחזיר אותם' : ''), '', 6000);
-      }
+    else if (act === 'unwatch' || act === 'leave') {       // leave: a card with no watch to disconnect
+      const w = watchOf(id), p = people.find(x => x.id === id);
+      if (w) { ignoreWatch(w); dropWatch(w.id); }
+      const off = leaveRoom(id);
+      syncLive(); showRoom(); takeSnapshot();             // showRoom: a summary on screen is drawn again
+      const kept = '. הנתונים נשמרו, וחיבור מחדש מחזיר אותם';
+      if (w) flash(w.name + ' נותק' + (off ? ' והוסר מהמסך' + kept : ''), '', 6000);
+      else if (off) flash('הכרטיס של ' + (p ? p.name : 'המתאמן') + ' הוסר מהמסך' + kept, '', 6000);
     }
     else if (act === 'remove') {
       const p = people.find(x => x.id === id);
@@ -2123,7 +2133,10 @@
     if (mode === 'demo') { ui.showLive(); demo.start(); } else {
       // the watches were let go when the workout ended: let this room's watches join again
       for (const w of watches.values()) if (w.waiting && w.userId && here().session.byId(w.userId)) { w.waiting = false; if (w.src) w.src.idle = false; }
-      for (const [id, room] of [...autoState.ignore]) if (room === here().room) autoState.ignore.delete(id);
+      for (const [id, room] of [...autoState.ignore]) {
+        const owner = ownerOfDevice(id);
+        if (room === here().room && !(owner && here().left.has(owner.id))) autoState.ignore.delete(id);
+      }
       autoState.retryAt.clear();
       Object.assign(links, Object.fromEntries(here().heldLinks || []));   // and go back to who had them
       showRoom(); takeSnapshot();

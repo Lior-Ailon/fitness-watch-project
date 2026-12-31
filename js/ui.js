@@ -219,6 +219,7 @@
       const ws = this.watchState ? this.watchState(u.id) : 'demo';
       $('#dWatch').textContent = ws === 'none' ? 'חיבור שעון' : 'ניתוק השעון';
       $('#dWatch').dataset.act = ws === 'none' ? 'connect' : 'disconnect';
+      $('#dLeave').hidden = ws !== 'none';               // with a watch, disconnecting it takes them off
       const stats = [
         ['דופק עכשיו', u.hr || '--', u.zone.color],
         ['אחוז מהמקסימום', Math.round(u.pct) + '%', u.zone.color],
@@ -398,6 +399,11 @@
         const id = this.openId, act = e.currentTarget.dataset.act;
         detail.close();
         if (this.onPeople && id) this.onPeople(act === 'connect' ? 'watch' : 'unwatch', id);
+      });
+      $('#dLeave').addEventListener('click', () => {
+        const id = this.openId;
+        detail.close();
+        if (this.onPeople && id) this.onPeople('leave', id);
       });
       $('#dHistory').addEventListener('click', () => {
         const id = this.openId;
